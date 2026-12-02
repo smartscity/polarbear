@@ -1,3 +1,5 @@
+import { UpdateSession } from "./features/update/updateSession";
+import { tauriUpdatePort } from "./features/update/tauriUpdateAdapter";
 import { useRepositoryWorkflow } from "./features/repository/useRepositoryWorkflow";
 import { RepositoryWorkflowDialogs } from "./features/repository/RepositoryWorkflowDialogs";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -46,6 +48,8 @@ import { useDocumentSession } from "./features/workspace/useDocumentSession";
 
 export function App() {
   const { t } = useI18n();
+  const [updateSession] = useState(() => new UpdateSession(tauriUpdatePort));
+  useEffect(() => () => updateSession.dispose(), [updateSession]);
   const editorViewRef = useRef<MarkdownEditorView | null>(null);
   const pendingMemorySourceRef = useRef<MemorySourceNavigationTarget | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("live");
@@ -948,7 +952,7 @@ export function App() {
         />
       ) : null}
       {isAboutDialogOpen ? (
-        <AboutPolarbearDialog onClose={() => setIsAboutDialogOpen(false)} />
+        <AboutPolarbearDialog updateSession={updateSession} updateGuard={documentSession.runWithSessionClosing} onClose={() => setIsAboutDialogOpen(false)} />
       ) : null}
       {isSettingsDialogOpen && <SettingsDialog onResetLayout={() => executeCommand("view.resetLayout")} onClose={() => setIsSettingsDialogOpen(false)} />}
     </>

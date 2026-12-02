@@ -1,3 +1,5 @@
+import { AppUpdatePanel } from "../../features/update/AppUpdatePanel";
+import type { UpdateSession, SessionCloseGuard } from "../../features/update/updateSession";
 import type { MouseEvent } from "react";
 import appIconUrl from "../../../src-tauri/icons/128x128.png";
 import { openExternalUrl } from "../../shared/tauri/openExternalUrl";
@@ -6,9 +8,11 @@ import { PRODUCT_CONFIG } from "../../shared/config/productConfig";
 
 type AboutPolarbearDialogProps = {
   onClose: () => void;
+  updateSession: UpdateSession;
+  updateGuard: SessionCloseGuard;
 };
 
-export function AboutPolarbearDialog({ onClose }: AboutPolarbearDialogProps) {
+export function AboutPolarbearDialog({ onClose, updateSession, updateGuard }: AboutPolarbearDialogProps) {
   const { t } = useI18n();
   const openProjectLink = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
@@ -26,7 +30,7 @@ export function AboutPolarbearDialog({ onClose }: AboutPolarbearDialogProps) {
       }}
     >
       <section
-        className="about-dialog"
+        className="about-dialog about-dialog-with-updates"
         role="dialog"
         aria-modal="true"
         aria-labelledby="about-polarbear-title"
@@ -50,6 +54,7 @@ export function AboutPolarbearDialog({ onClose }: AboutPolarbearDialogProps) {
         >
           {PRODUCT_CONFIG.repositoryUrl}
         </a>
+        <AppUpdatePanel session={updateSession} guard={updateGuard} />
         <p className="about-copyright">
           {PRODUCT_CONFIG.copyright}
         </p>

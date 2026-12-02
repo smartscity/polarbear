@@ -1,0 +1,12 @@
+.about-dialog-with-updates { max-height: calc(100dvh - 40px); min-height: 0; overflow-y: auto; padding: 28px 32px 24px; }
+.about-dialog-with-updates .about-tagline { font-size: 18px; margin: 16px 0; }
+.about-dialog-with-updates > a { font-size: 14px; overflow-wrap: anywhere; }
+.about-dialog-with-updates .about-copyright { font-size: 13px; margin: 12px 0; }
+.app-update { width: 100%; margin: 18px 0; padding-top: 14px; border-top: 1px solid var(--border-color, #8884); text-align: left; font-size: 13px; }
+.app-update p { margin: 8px 0; }
+.app-update-description, .app-update small { font-size: 12px; opacity: .75; }
+.app-update pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow-y: auto; font: inherit; font-size: 12px; }
+.app-update progress { width: 100%; }
+.app-update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.app-update-actions button { padding: 6px 10px; border-radius: 6px; }
+.app-update-error { overflow-wrap: anywhere; font-size: 12px; }

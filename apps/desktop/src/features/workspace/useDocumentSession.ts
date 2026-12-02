@@ -1044,10 +1044,10 @@ export function useDocumentSession({
     }
   };
 
-  const requestAppQuit = useEventCallback(async () => {
-    if (rejectDuringPathMutation()) return;
+  const runWithSessionClosing = useEventCallback(async (action: () => Promise<void>): Promise<boolean> => {
+    if (rejectDuringPathMutation()) return false;
     if (quitRequestedRef.current) {
-      return;
+      return false;
     }
     quitRequestedRef.current = true;
 
@@ -1055,29 +1055,36 @@ export function useDocumentSession({
       const dirtyDocumentIds = openFileIdsRef.current.filter((fileId) => dirtyFileIdsRef.current.has(fileId));
       if (dirtyDocumentIds.length > 0) {
         const choice = await confirmDocumentClose(t("dialog.saveBeforeQuitting"), t("dialog.quitTitle"));
-        if (choice === "cancel") return;
+        if (choice === "cancel") return false;
         if (choice === "save" && !await saveWorkspaceDocuments({
           getDirtyDocumentIds: () => openFileIdsRef.current.filter((id) => dirtyFileIdsRef.current.has(id)),
           getContent: getCurrentDocument,
           saveDocument: saveTab,
         })) {
           setStatusMessage(t("status.quitPausedUnsaved"));
-          return;
+          return false;
         }
       }
 
-      if (rejectDuringPathMutation() || savesInProgressRef.current.size || closesInProgressRef.current.size) return;
+      if (rejectDuringPathMutation() || savesInProgressRef.current.size || closesInProgressRef.current.size) return false;
       // Commit a non-interactive final phase before crossing the asynchronous native quit boundary.
       closingRef.current = true;
       documentNavigation.invalidate();
       flushSync(() => setSessionClosing(true));
-      await quitApp();
-    } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : String(error));
+      await action();
+      return true;
     } finally {
       closingRef.current = false;
       setSessionClosing(false);
       quitRequestedRef.current = false;
+    }
+  });
+
+  const requestAppQuit = useEventCallback(async () => {
+    try {
+      await runWithSessionClosing(quitApp);
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : String(error));
     }
   });
 
@@ -1454,7 +1461,7 @@ export function useDocumentSession({
     activeDocumentRoot, activeFileName, isDirty, openTabs, collapseVersion, folderRevealRequest,
     selectedTreeItemId, createItemType, createDefaultName, renameItemId, externalDocumentChange,
     loadWorkspace, openWorkspace, openMarkdownPath, openFile, createUntitledDocument, selectFile,
-    activateTab, updateActiveDocument, saveTab, saveActiveFile, saveActiveFileAs, closeTab, requestAppQuit, sessionClosing,
+    activateTab, updateActiveDocument, saveTab, saveActiveFile, saveActiveFileAs, closeTab, requestAppQuit, runWithSessionClosing, sessionClosing,
     dirtyDocumentIdsForWorkspace, saveDirtyDocumentsForWorkspace, reloadWorkspaceAfterDownload,
     reloadDocumentFromDisk, reloadExternalDocumentFromDisk, keepEditingExternalDocument, saveDeletedExternalDocumentAs,
     openCreateDialog, confirmCreateItem, startRename, confirmRename, deleteWorkspaceItem,

@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use tauri::{Emitter, Manager};
 
 mod app_paths;
+mod app_update;
 mod app_zoom;
 mod cloud_sync_store;
 mod document_save;
@@ -975,6 +976,8 @@ fn main() -> tauri::Result<()> {
 
     let app = builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             vocab_outbox::start(app.handle())?;
             native_pinch::install_native_pinch(app).map_err(std::io::Error::other)?;
@@ -1019,6 +1022,8 @@ fn main() -> tauri::Result<()> {
                 return true;
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                app_update::app_update_configured,
+                app_update::prepare_app_update,
                 live_caption::caption_request,
                 reading_native::begin_document_copy,
                 reading_native::begin_image_copy,
@@ -1070,16 +1075,17 @@ fn main() -> tauri::Result<()> {
         .build(tauri::generate_context!())?;
 
     app.run(|app, event| {
-        if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
             if app.state::<live_caption::CaptionService>().begin_exit() {
                 api.prevent_exit();
                 app.state::<live_caption::CaptionService>().halt();
                 let app = app.clone();
+                let exit_code = code.unwrap_or(0);
                 tauri::async_runtime::spawn_blocking(move || {
                     let _ = app
                         .state::<live_caption::CaptionService>()
                         .stop_serialized();
-                    app.exit(0);
+                    app.exit(exit_code);
                 });
             }
         }

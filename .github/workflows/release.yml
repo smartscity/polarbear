@@ -207,12 +207,32 @@ jobs:
           echo "---- root package.json ----"
           grep -n '"version"' package.json || true
 
+      - name: Configure signed app updates
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node apps/desktop/scripts/app-updates.mjs configure
+
       - name: Build macOS DMG
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAURI_ENV_TARGET_TRIPLE: universal-apple-darwin
         run: |
           cd apps/desktop
           npx tauri build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Stage signed macOS update
+        if: env.RELEASE_TAG != ''
+        run: node apps/desktop/scripts/app-updates.mjs stage macos
+
+      - name: Preserve signed macOS update
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: updater-macos
+          path: dist/updater/
+          if-no-files-found: error
 
       - name: Locate required release artifacts
         run: node apps/desktop/scripts/macos-release-artifacts.mjs --target universal-apple-darwin --github-env
@@ -365,9 +385,28 @@ jobs:
           }
           NODE
 
+      - name: Configure signed app updates
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node apps/desktop/scripts/app-updates.mjs configure
+
       - name: Build Windows NSIS installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         working-directory: apps/desktop
         run: npx tauri build --bundles nsis
+
+      - name: Stage signed Windows update
+        run: node apps/desktop/scripts/app-updates.mjs stage windows
+
+      - name: Preserve signed Windows update
+        uses: actions/upload-artifact@v6
+        with:
+          name: updater-windows
+          path: dist/updater/
+          if-no-files-found: error
 
       - name: Locate and rename Windows installer
         shell: pwsh
@@ -391,3 +430,30 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: gh release upload $env:RELEASE_TAG $env:WINDOWS_NSIS --clobber
+
+  update_manifest:
+    name: Publish complete updater manifest
+    needs: [candidate, build_macos, build_windows]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.build_macos.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: updater-*
+          merge-multiple: true
+          path: dist/updater
+      - name: Validate complete platform manifest
+        run: node apps/desktop/scripts/app-updates.mjs merge
+      - name: Upload signed packages before advertising the update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist/updater/*.tar.gz dist/updater/*.exe dist/updater/*.sig --clobber
+          gh release upload "$RELEASE_TAG" dist/updater/latest.json --clobber
