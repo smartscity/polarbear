@@ -121,26 +121,6 @@ jobs:
       - name: Frontend tests
         run: npm --workspace apps/desktop run test
 
-      - name: Install browser test runtimes
-        run: npm exec --workspace apps/desktop -- playwright install chromium webkit
-
-      - name: Desktop behavior gate
-        run: npm --workspace apps/desktop run test:ui
-
-      - name: Bundled offline translation gate
-        run: npm --workspace apps/desktop run test:offline-translation -- --webkit
-
-      - name: Native rich document paste
-        run: npm --workspace apps/desktop run test:native-clipboard -- test-results/real-mermaid-clipboard.json
-
-      - name: Preserve browser failure evidence
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: release-desktop-browser-test-results
-          path: apps/desktop/test-results
-          if-no-files-found: ignore
-
       - name: Rust format
         run: cargo fmt --all -- --check
 

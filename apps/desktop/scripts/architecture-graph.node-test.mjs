@@ -23,10 +23,21 @@ test("quality and macOS release keep native correctness and all-target lint chec
     assert.match(workflow, /cargo test --manifest-path apps\/desktop\/src-tauri\/Cargo.toml --no-fail-fast/);
     assert.match(workflow, /npm --workspace apps\/desktop run memory-contract:check/);
   }
-  const release = readFileSync(join(root, ".github/workflows/release.yml"), "utf8");
-  assert.match(release, /npm --workspace apps\/desktop run test:ui/);
-  assert.match(release, /npm --workspace apps\/desktop run test:offline-translation -- --webkit/);
-  assert.match(release, /test:native-clipboard -- test-results\/real-mermaid-clipboard.json/);
+});
+
+test("candidate browser quality supplies the clipboard fixture before native validation", () => {
+  const quality = readFileSync(join(root, ".github/workflows/quality.yml"), "utf8");
+  const browser = quality.split("\n  desktop-browser:\n")[1]?.split(/\n  [\w-]+:\n/, 1)[0];
+  assert.ok(browser, "The required desktop browser job must exist");
+  assert.match(browser, /runs-on: macos-26/);
+  assert.match(browser, /ref: \$\{\{ inputs\.ref \|\| github\.sha \}\}/);
+  const commands = Array.from(browser.matchAll(/^ +(?:- )?run: (.+)$/gm), match => match[1]);
+  const install = commands.indexOf("npm exec --workspace apps/desktop -- playwright install chromium webkit");
+  const offline = commands.indexOf("npm --workspace apps/desktop run test:offline-translation -- --webkit");
+  const editor = commands.indexOf("npm --workspace apps/desktop run test:ui");
+  const clipboard = commands.indexOf("npm --workspace apps/desktop run test:native-clipboard -- test-results/real-mermaid-clipboard.json");
+  assert.ok(install >= 0 && offline > install && editor > install && clipboard > editor);
+  assert.match(browser, /uses: actions\/upload-artifact@[^\n]+\s+if: failure\(\)\s+with:\s+name: desktop-browser-test-results\s+path: apps\/desktop\/test-results/);
 });
 
 test("quality runs on engineering branch pushes without requiring a release tag", () => {

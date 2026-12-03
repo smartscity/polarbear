@@ -68,10 +68,14 @@ export function CaptionPanel() {
     const viewport = scroll.current;
     const text = content.current;
     if (history || selected || !viewport || !text) return;
+    let previousLayout: { width: number; height: number; scrollHeight: number } | undefined;
     const scrollToBottom = () => {
-      // Scroll only this viewport, without animation or redundant writes at the bottom.
-      if (Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop) > 1) {
-        viewport.scrollTop = viewport.scrollHeight;
+      const { clientWidth: width, clientHeight: height, scrollHeight } = viewport;
+      // The observer's initial delivery can arrive after the reader has scrolled away.
+      if (previousLayout?.width === width && previousLayout.height === height && previousLayout.scrollHeight === scrollHeight) return;
+      previousLayout = { width, height, scrollHeight };
+      if (Math.abs(scrollHeight - height - viewport.scrollTop) > 1) {
+        viewport.scrollTop = scrollHeight;
       }
     };
     scrollToBottom();

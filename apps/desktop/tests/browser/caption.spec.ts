@@ -5,6 +5,7 @@ declare global {
     __setCaptionPartial: (text: string) => void;
     __appendCaption: (text: string) => void;
     __translateCaption: (text: string) => void;
+    __deliverCaptionResize?: () => void;
   }
 }
 
@@ -306,6 +307,33 @@ async function expectAtBottom(page: Page) {
   });
   expect(lastLineVisible).toBe(true);
 }
+
+test("preserves the reading position when the first resize notification arrives after a manual scroll", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.ResizeObserver = class extends ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        super((entries, observer) => {
+          const viewport = entries.find(entry => entry.target.matches(".caption-transcript"))?.target;
+          if (viewport && viewport.scrollHeight > viewport.clientHeight) {
+            window.__deliverCaptionResize = () => callback(entries, observer);
+          } else {
+            callback(entries, observer);
+          }
+        });
+      }
+    };
+  });
+  await initialize(page);
+  await page.evaluate(() => window.__appendCaption("A long confirmed sentence. ".repeat(300)));
+  await page.waitForFunction(() => !!window.__deliverCaptionResize);
+  await expectAtBottom(page);
+  const position = await page.locator(".caption-transcript").evaluate(viewport => {
+    viewport.scrollTop = 0;
+    window.__deliverCaptionResize!();
+    return viewport.scrollTop;
+  });
+  expect(position).toBe(0);
+});
 
 test("keeps listening visible while partials change without mutating the transcript or scrolling", async ({ page }) => {
   await page.clock.install();
