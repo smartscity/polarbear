@@ -9,6 +9,7 @@ import { useUserSettings } from "../../../shared/settings/useUserSettings";
 import type { KeybindingOverrides } from "../../../shared/settings/userSettings";
 import { createEditorCommandBindings } from "../editorCommandKeymap";
 import { createRichMarkdownCopyExtension } from "../richMarkdownClipboard";
+import { createImagePasteExtension, type ImagePasteHandler } from "../imagePasteExtension";
 import { createMermaidPasteExtension } from "../mermaidPasteExtension";
 import { platformNavigationKeymap } from "./platformNavigationKeymap";
 import { nativeFullscreenFocus } from "../nativeFullscreenFocus";
@@ -22,7 +23,7 @@ type DroppedFile = File & {
 type MarkdownEditorProps = {
   markdownContent: string;
   onImageDrop: (filePaths: string[]) => void;
-  onImagePaste: (items: DataTransferItemList) => void;
+  onImagePaste: ImagePasteHandler;
   onCommand: (command: AppCommand) => void;
   onEditorReady: (editorView: MarkdownEditorView | null) => void;
   onMarkdownChange: (markdownContent: string) => void;
@@ -41,6 +42,10 @@ export function MarkdownEditor({
   const userSettings = useUserSettings();
   const clipboardExtension = useMemo(() => createRichMarkdownCopyExtension(onClipboardStatus), [onClipboardStatus]);
   const pasteExtension = useMemo(() => createMermaidPasteExtension(onClipboardStatus), [onClipboardStatus]);
+  const imagePasteExtension = useMemo(
+    () => createImagePasteExtension(onImagePaste, onClipboardStatus, "source"),
+    [onImagePaste, onClipboardStatus],
+  );
   const commandKeymap = useMemo(
     () => sourceEditorCommandKeymap(userSettings.keybindings, onCommand),
     [onCommand, userSettings.keybindings],
@@ -72,16 +77,6 @@ export function MarkdownEditor({
           onImageDrop(paths);
         }
       }}
-      onPaste={(event) => {
-        const hasImage = Array.from(event.clipboardData.items).some((item) =>
-          item.type.startsWith("image/")
-        );
-
-        if (hasImage) {
-          event.preventDefault();
-          onImagePaste(event.clipboardData.items);
-        }
-      }}
     >
       <CodeMirror
         value={markdownContent}
@@ -92,6 +87,7 @@ export function MarkdownEditor({
           commandKeymap,
           clipboardExtension,
           pasteExtension,
+          imagePasteExtension,
           markdown(),
           search({ top: true }),
         ]}

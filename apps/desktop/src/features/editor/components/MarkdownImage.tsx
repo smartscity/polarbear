@@ -6,6 +6,7 @@ import {
 } from "../../workspace/tauriWorkspaceAdapter";
 import { useI18n } from "../../../shared/i18n/I18nProvider";
 import { errorMessage } from "../../../shared/tauri/invokeTauri";
+import { getDraftImage } from "../draftImages";
 import { ImageViewer } from "./ImageViewer";
 
 type MarkdownImageProps = {
@@ -51,8 +52,9 @@ export function MarkdownImage({
         return;
       }
 
-      if (directSource) {
-        setImageState({ status: "ready", src });
+      const draft = getDraftImage(src);
+      if (draft || directSource) {
+        setImageState({ status: "ready", src: draft?.url ?? src });
         return;
       }
 
