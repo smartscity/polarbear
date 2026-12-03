@@ -4,7 +4,6 @@ import hashlib
 import io
 from pathlib import Path
 from types import SimpleNamespace
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -95,32 +94,21 @@ class QualificationTests(unittest.TestCase):
     def test_no_speech_windows_are_retained_for_hallucination_scoring(self):
         self.assertEqual([c["reference"] for c in segments([], 0, 40)], ["", ""])
 
-    def test_openslr_recovers_only_pinned_recordings_and_rejects_changed_audio(self):
+    def test_ami_mirror_accepts_only_the_exact_original_recordings(self):
         audio = b"expected original audio"
-        recording = "EN2002a.Array1-01.wav"
+        name = "EN2002a.Array1-01.wav"
         pins = {"EN2002a": (len(audio), hashlib.sha256(audio).hexdigest())}
-
-        def compressed(contents):
-            data = io.BytesIO()
-            with tarfile.open(fileobj=data, mode="w:gz") as archive:
-                for name, payload in contents:
-                    member = tarfile.TarInfo(name)
-                    member.size = len(payload)
-                    archive.addfile(member, io.BytesIO(payload))
-            data.seek(0)
-            return data
-
-        name = "EN2002a/audio/" + recording
         with tempfile.TemporaryDirectory() as directory, patch("qualification_corpus.AMI_RECORDINGS", pins):
             target = Path(directory)
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
-                extract_ami_recordings(compressed([(name, b"x" * len(audio))]), target)
+                extract_ami_recordings([{"path": name, "bytes": b"x" * len(audio)}], target)
             self.assertEqual(list(target.iterdir()), [])
             with self.assertRaisesRegex(ValueError, "missing"):
-                extract_ami_recordings(compressed([]), target)
-            extract_ami_recordings(compressed([("../other.wav", audio), (name, audio)]), target)
-            self.assertEqual([p.name for p in target.iterdir()], [recording])
-            self.assertEqual((target / recording).read_bytes(), audio)
+                extract_ami_recordings([], target)
+            extract_ami_recordings([{"path": "../other.wav", "bytes": audio},
+                                    {"path": name, "bytes": audio}], target)
+            self.assertEqual([p.name for p in target.iterdir()], [name])
+            self.assertEqual((target / name).read_bytes(), audio)
 
     def test_ami_merges_speakers_and_excludes_punctuation(self):
         buffer = io.BytesIO()

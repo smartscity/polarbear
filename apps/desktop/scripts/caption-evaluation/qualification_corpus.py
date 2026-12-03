@@ -7,9 +7,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
-import shutil
 import subprocess
-import tarfile
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -27,7 +26,10 @@ AMI_RECORDINGS = {
     "ES2004a": (33579394, "6936edac5d0904fc5c4ab175546c5cc5366601fdc1b1e5183a6ea2c10f05d150"),
 }
 MEETINGS = tuple(AMI_RECORDINGS)
-OPENSLR_ARRAY = "https://openslr.org/resources/16/Array1-01.tar.gz"
+# The final SDM test shard contains both unmodified WAVs. Verify the shard before parsing it.
+AMI_MIRROR = ("https://huggingface.co/datasets/diarizers-community/ami/resolve/"
+              "8cdaae2eaf968f3b000b6eb1204ab9b8db006ed0/sdm/test-00002-of-00003.parquet")
+AMI_MIRROR_SHA256 = "871b177a5db00ab5df64149274c8f01832c9a26f944f65de446f7606501738a4"
 ANNOTATIONS_SHA256 = "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d"
 ANNOTATIONS = "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip"
 # Frozen before evaluating hypotheses; spelling normalization is not semantic scoring.
@@ -56,36 +58,24 @@ def download(url, target, expected=None):
             "bytes": target.stat().st_size}
 
 
-def extract_ami_recordings(stream, directory):
-    """Read the same Array1-01 channel from SLR16, without unpacking the archive."""
-    wanted = {}
-    for meeting, (size, sha256) in AMI_RECORDINGS.items():
-        name = f"{meeting}.Array1-01.wav"
+def extract_ami_recordings(rows, directory):
+    wanted = {f"{meeting}.Array1-01.wav": pin for meeting, pin in AMI_RECORDINGS.items()}
+    for row in rows:
+        name = row["path"]
+        pin = wanted.pop(name, None)
+        if pin is None:
+            continue
+        size, expected = pin
+        payload = row["bytes"]
+        if len(payload) != size or hashlib.sha256(payload).hexdigest() != expected:
+            raise ValueError(f"Source digest mismatch: {name}")
         target = directory / name
-        if not target.exists() or digest(target) != sha256:
-            wanted[f"{meeting}/audio/{name}"] = (target, size, sha256)
-    if not wanted:
-        return
-    with tarfile.open(fileobj=stream, mode="r|gz", bufsize=1024 * 1024) as archive:
-        for member in archive:
-            entry = wanted.pop(member.name, None)
-            if entry is None:
-                continue
-            target, size, expected = entry
-            if not member.isfile() or member.size != size:
-                raise ValueError(f"Invalid OpenSLR recording: {member.name}")
-            temporary = target.with_suffix(".wav.openslr-partial")
-            try:
-                with archive.extractfile(member) as source, temporary.open("wb") as output:
-                    shutil.copyfileobj(source, output)
-                if digest(temporary) != expected:
-                    raise ValueError(f"Source digest mismatch: {target.name}")
-                temporary.replace(target)
-            finally:
-                temporary.unlink(missing_ok=True)
-            if not wanted:
-                return
-    raise ValueError(f"OpenSLR archive is missing {', '.join(wanted)}")
+        temporary = target.with_suffix(".wav.partial")
+        temporary.write_bytes(payload)
+        temporary.replace(target)
+        if not wanted:
+            return
+    raise ValueError(f"AMI mirror is missing {', '.join(wanted)}")
 
 
 def ami_recording(meeting, directory):
@@ -95,14 +85,18 @@ def ami_recording(meeting, directory):
     try:
         return source, download(upstream, source, expected)
     except (subprocess.SubprocessError, ValueError) as error:
-        print(f"{source.name}: {error}; checking original bytes in {OPENSLR_ARRAY}", flush=True)
-    # Preserve the frozen manifest's canonical URLs. The log reports the retrieval mirror.
-    with subprocess.Popen(["/usr/bin/curl", "-fLsS", "--connect-timeout", "20",
-                           "--max-time", "900", OPENSLR_ARRAY], stdout=subprocess.PIPE) as transfer:
-        try:
-            extract_ami_recordings(transfer.stdout, directory)
-        finally:
-            transfer.terminate()
+        print(f"{source.name}: {error}; retrieving original WAVs from {AMI_MIRROR}", flush=True)
+    import pyarrow.parquet as pq
+
+    # Only the verified original WAVs stay in the cache. The frozen corpus metadata
+    # keeps the canonical source URLs; the build log records the retrieval mirror.
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        shard = Path(scratch) / "sdm.parquet"
+        download(AMI_MIRROR, shard, AMI_MIRROR_SHA256)
+        with pq.ParquetFile(shard) as parquet:
+            rows = (audio.as_py() for batch in parquet.iter_batches(batch_size=1, columns=["audio"])
+                    for audio in batch.column("audio"))
+            extract_ami_recordings(rows, directory)
     return source, download(upstream, source, expected)
 
 

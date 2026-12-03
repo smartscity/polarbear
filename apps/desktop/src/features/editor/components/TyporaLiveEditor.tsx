@@ -3,6 +3,7 @@ import CodeMirror from "@uiw/react-codemirror";
 import { markdown as markdownLanguage } from "@codemirror/lang-markdown";
 import { search } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
+import { useEventCallback } from "../../../shared/hooks/useEventCallback";
 import { APP_EVENTS } from "../../../shared/events/appEvents";
 import { translateCurrent } from "../../../shared/i18n/translate";
 import { useUserSettings } from "../../../shared/settings/useUserSettings";
@@ -99,6 +100,8 @@ export function TyporaLiveEditor({
     }
   }, [debugState, liveDebugEnabled, liveDebugPanelEnabled]);
 
+  const dispatchImagePaste = useEventCallback((...args: Parameters<ImagePasteHandler>) => onImagePaste?.(...args));
+  const imagePasteHandler = onImagePaste ? dispatchImagePaste : undefined;
   const editorExtensions = useMemo(
     () => [
       typoraLiveKeymap(userSettings.keybindings),
@@ -112,7 +115,7 @@ export function TyporaLiveEditor({
       markdownLanguage(),
       search({ top: true }),
       createLinkClickExtension(),
-      createImagePasteExtension(onImagePaste, onClipboardStatus, "live"),
+      createImagePasteExtension(imagePasteHandler, onClipboardStatus, "live"),
       typoraLiveDecorations({
         activeFileId,
         keybindingOverrides: userSettings.keybindings,
@@ -120,7 +123,7 @@ export function TyporaLiveEditor({
       }),
       EditorView.lineWrapping,
     ],
-    [activeFileId, onClipboardStatus, onImagePaste, userSettings.keybindings, workspaceRoot],
+    [activeFileId, imagePasteHandler, onClipboardStatus, userSettings.keybindings, workspaceRoot],
   );
 
   useCodeFenceLanguageHover(paneRef);
