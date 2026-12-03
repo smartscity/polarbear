@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateAudits } from "./check-dependency-audit.mjs";
+import { desktopReleaseTargets, evaluateAudits } from "./check-dependency-audit.mjs";
 
 const npm = { metadata: { vulnerabilities: {} }, vulnerabilities: {
   renderer: { severity: "low", via: ["math"], nodes: ["node_modules/renderer"] },
@@ -32,4 +32,17 @@ test("blocks new native warnings, vulnerability findings and malformed scanner o
 test("rejects unresolvable transitive chains instead of silently treating them as reviewed", () => {
   const changed = structuredClone(npm); delete changed.vulnerabilities.math;
   assert.equal(run(changed).status, "FAIL");
+});
+
+test("requires all desktop release graphs for a target-scoped review and rejects packages built on any target", () => {
+  const reviewed = structuredClone(policy);
+  reviewed.exceptions[1].absentFromDesktopRelease = true;
+  const packages = Object.fromEntries(desktopReleaseTargets.map((target) => [target, ["polarbear-desktop", "tauri"]]));
+  const evaluate = (graphs) => evaluateAudits(npm, cargo, lock, reviewed, "2026-10-27", graphs).status;
+  assert.equal(evaluate(packages), "PASS");
+  for (const target of desktopReleaseTargets) {
+    assert.equal(evaluate({ ...packages, [target]: undefined }), "FAIL");
+    assert.equal(evaluate({ ...packages, [target]: [] }), "FAIL");
+    assert.equal(evaluate({ ...packages, [target]: [...packages[target], "native"] }), "FAIL");
+  }
 });

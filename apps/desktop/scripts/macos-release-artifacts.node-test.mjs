@@ -69,12 +69,17 @@ test("release workflow retains the app and verifies the mounted DMG before uploa
 });
 
 
-test("release quality, caption qualification and both packages use one resolved candidate SHA", async () => {
+test("release verification, package builds and updater publication use the frozen candidate", async () => {
   const workflow = await readFile(new URL("../../../.github/workflows/release.yml", import.meta.url), "utf8");
-  const consumers = workflow.slice(workflow.indexOf("  quality:"));
   assert.match(workflow, /sha=\$\(git rev-parse HEAD\)/);
-  assert.match(consumers, /uses: \.\/\.github\/workflows\/quality\.yml/);
-  assert.doesNotMatch(consumers, /ref: \$\{\{ inputs\.release_tag|ref: \$\{\{ github\./);
-  assert.equal((consumers.match(/ref: \$\{\{ needs\.candidate\.outputs\.sha \}\}/g) ?? []).length, 5);
-  assert.match(consumers, /needs: \[candidate, quality, build_macos\]/);
+  const jobBlocks = workflow.split(/^jobs:\s*$/m)[1].split(/\n  (?=[\w-]+:\n)/);
+  const jobs = new Map(jobBlocks.map(block => [block.split(":", 1)[0], block]));
+  for (const jobName of ["quality", "caption_gate", "caption_soak", "build_macos", "build_windows", "update_manifest"]) {
+    const job = jobs.get(jobName);
+    assert.ok(job, `Missing release job ${jobName}`);
+    const refs = Array.from(job.matchAll(/^ +ref: (.+)$/gm), match => match[1].trim());
+    assert.deepEqual(refs, ["${{ needs.candidate.outputs.sha }}"], `${jobName} must use the frozen candidate`);
+  }
+  assert.match(jobs.get("quality"), /uses: \.\/\.github\/workflows\/quality\.yml/);
+  assert.match(jobs.get("build_windows"), /needs: \[candidate, quality, build_macos\]/);
 });
