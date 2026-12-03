@@ -22,7 +22,7 @@
     "dayjs": "1.11.21",
     "dompurify": "^3.4.12",
     "lucide-react": "^0.468.0",
-    "mermaid": "^11.12.1",
+    "mermaid": "^12.4.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

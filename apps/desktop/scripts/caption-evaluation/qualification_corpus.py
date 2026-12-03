@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -19,7 +20,17 @@ CALLS = {
     "4470684": "United Kingdom", "4481952": "Australia",
     "2020-03-0230487MTN-Ghana-2019-Annual-Results-Call": "Ghana",
 }
-MEETINGS = ("EN2002a", "ES2004a")
+# Original upstream bytes recorded by release run 42459871411, preparation-ami.
+AMI_RECORDINGS = {
+    "EN2002a": (68566744, "6c0644431679e59adc70129f2ba6c2fb737fa731cf1ffe8a033cd7f0c441170e"),
+    "ES2004a": (33579394, "6936edac5d0904fc5c4ab175546c5cc5366601fdc1b1e5183a6ea2c10f05d150"),
+}
+MEETINGS = tuple(AMI_RECORDINGS)
+# The final SDM test shard contains both unmodified WAVs. Verify the shard before parsing it.
+AMI_MIRROR = ("https://huggingface.co/datasets/diarizers-community/ami/resolve/"
+              "8cdaae2eaf968f3b000b6eb1204ab9b8db006ed0/sdm/test-00002-of-00003.parquet")
+AMI_MIRROR_SHA256 = "871b177a5db00ab5df64149274c8f01832c9a26f944f65de446f7606501738a4"
+ANNOTATIONS_SHA256 = "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d"
 ANNOTATIONS = "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip"
 # Frozen before evaluating hypotheses; spelling normalization is not semantic scoring.
 TERMS = ("sify", "cloud", "data center", "data centers", "ebitda", "margin",
@@ -45,6 +56,48 @@ def download(url, target, expected=None):
         raise ValueError(f"Source digest mismatch: {target.name}")
     return {"url": url, "file": target.name, "sha256": actual,
             "bytes": target.stat().st_size}
+
+
+def extract_ami_recordings(rows, directory):
+    wanted = {f"{meeting}.Array1-01.wav": pin for meeting, pin in AMI_RECORDINGS.items()}
+    for row in rows:
+        name = row["path"]
+        pin = wanted.pop(name, None)
+        if pin is None:
+            continue
+        size, expected = pin
+        payload = row["bytes"]
+        if len(payload) != size or hashlib.sha256(payload).hexdigest() != expected:
+            raise ValueError(f"Source digest mismatch: {name}")
+        target = directory / name
+        temporary = target.with_suffix(".wav.partial")
+        temporary.write_bytes(payload)
+        temporary.replace(target)
+        if not wanted:
+            return
+    raise ValueError(f"AMI mirror is missing {', '.join(wanted)}")
+
+
+def ami_recording(meeting, directory):
+    source = directory / f"{meeting}.Array1-01.wav"
+    upstream = f"https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{source.name}"
+    expected = AMI_RECORDINGS[meeting][1]
+    try:
+        return source, download(upstream, source, expected)
+    except (subprocess.SubprocessError, ValueError) as error:
+        print(f"{source.name}: {error}; retrieving original WAVs from {AMI_MIRROR}", flush=True)
+    import pyarrow.parquet as pq
+
+    # Only the verified original WAVs stay in the cache. The frozen corpus metadata
+    # keeps the canonical source URLs; the build log records the retrieval mirror.
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        shard = Path(scratch) / "sdm.parquet"
+        download(AMI_MIRROR, shard, AMI_MIRROR_SHA256)
+        with pq.ParquetFile(shard) as parquet:
+            rows = (audio.as_py() for batch in parquet.iter_batches(batch_size=1, columns=["audio"])
+                    for audio in batch.column("audio"))
+            extract_ami_recordings(rows, directory)
+    return source, download(upstream, source, expected)
 
 
 def github_file(relative, directory):
@@ -168,11 +221,10 @@ def main():
             else:
                 if archive is None:
                     annotations = raw / "ami_public_manual_1.6.2.zip"
-                    provenance.append(download(ANNOTATIONS, annotations))
+                    provenance.append(download(ANNOTATIONS, annotations, ANNOTATIONS_SHA256))
                     archive = zipfile.ZipFile(annotations)
-                source = raw / f"{identity}.Array1-01.wav"
-                url = f"https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{identity}/audio/{source.name}"
-                provenance.append(download(url, source))
+                source, info = ami_recording(identity, raw)
+                provenance.append(info)
                 words = ami_words(archive, identity)
                 category, country = "ami-far-field", "mixed/unknown"
             converted = raw / f"{identity}-16k.wav"

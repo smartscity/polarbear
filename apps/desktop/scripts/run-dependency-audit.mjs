@@ -2,7 +2,7 @@ import { spawnSync, execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, join } from "node:path";
-import { evaluateAudits } from "./check-dependency-audit.mjs";
+import { desktopReleaseTargets, evaluateAudits } from "./check-dependency-audit.mjs";
 
 const [outputArg, database] = process.argv.slice(2);
 if (!database || !outputArg) throw new Error("Usage: run-dependency-audit.mjs OUTPUT_DIR RUSTSEC_DB");
@@ -23,7 +23,20 @@ const scan = (name, command, args) => {
 };
 const npm = scan("npm-audit", "npm", ["audit", "--json"]);
 const cargo = scan("cargo-audit", "cargo", ["audit", "--db", database, "--no-fetch", "--no-yanked", "--json"]);
-const report = evaluateAudits(npm, cargo, JSON.parse(readFileSync("package-lock.json")), JSON.parse(readFileSync("docs/engineering/dependency-exceptions.json")), meta.timestamp.slice(0, 10));
+const desktopPackages = {};
+for (const target of desktopReleaseTargets) {
+  const tree = execFileSync("cargo", ["tree", "--locked", "--package", "polarbear-desktop", "--features", "custom-protocol",
+    "--target", target, "--edges", "normal,build", "--prefix", "none", "--format", "{p}"],
+    { encoding: "utf8", timeout: 180_000, maxBuffer: 16 * 1024 * 1024 });
+  const packages = tree.trim().split(/\r?\n/).map((line) => {
+    const name = /^([A-Za-z0-9_-]+) (?:\(proc-macro\) )?v[0-9]/.exec(line)?.[1];
+    if (!name) throw new Error(`Unrecognized package in ${target} dependency graph: ${line}`);
+    return name;
+  });
+  desktopPackages[target] = [...new Set(packages)].sort();
+}
+writeFileSync(join(output, "desktop-release-packages.json"), JSON.stringify(desktopPackages, null, 2) + "\n");
+const report = evaluateAudits(npm, cargo, JSON.parse(readFileSync("package-lock.json")), JSON.parse(readFileSync("docs/engineering/dependency-exceptions.json")), meta.timestamp.slice(0, 10), desktopPackages);
 writeFileSync(join(output, "dependency-gate.json"), JSON.stringify(report, null, 2) + "\n");
 console.log(`${report.status}: ${report.findings.length} reviewed findings`);
 for (const failure of report.failures) console.error(failure);

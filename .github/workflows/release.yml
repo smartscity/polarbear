@@ -37,6 +37,21 @@ jobs:
           ref: ${{ inputs.release_tag || github.sha }}
       - id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check release signing settings
+        env:
+          TAGGED_RELEASE: ${{ github.ref_type == 'tag' || inputs.release_tag != '' }}
+          HAS_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY != '' }}
+          HAS_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          missing=()
+          [[ "$HAS_UPDATER_PUBLIC_KEY" == true ]] || missing+=("TAURI_UPDATER_PUBLIC_KEY (variable)")
+          [[ "$HAS_SIGNING_PRIVATE_KEY" == true ]] || missing+=("TAURI_SIGNING_PRIVATE_KEY (secret)")
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing updater signing setting: %s\n' "${missing[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ "$TAGGED_RELEASE" == true ]]; then exit 1; fi
+          else
+            echo 'Both updater signing settings are present.' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
   quality:
     name: Candidate quality

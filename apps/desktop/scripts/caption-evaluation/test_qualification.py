@@ -1,5 +1,6 @@
 """Regression checks for corpus integrity and qualification accounting."""
 
+import hashlib
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import numpy as np
 import soundfile as sf
 
 from evaluate import inference_threads, SherpaCandidate, WhisperBaseline
-from qualification_corpus import earnings_words, ami_words, segments
+from qualification_corpus import earnings_words, ami_words, extract_ami_recordings, segments
 from qualify import audio_segments, recall_counts, replay_events
 
 
@@ -92,6 +93,22 @@ class QualificationTests(unittest.TestCase):
 
     def test_no_speech_windows_are_retained_for_hallucination_scoring(self):
         self.assertEqual([c["reference"] for c in segments([], 0, 40)], ["", ""])
+
+    def test_ami_mirror_accepts_only_the_exact_original_recordings(self):
+        audio = b"expected original audio"
+        name = "EN2002a.Array1-01.wav"
+        pins = {"EN2002a": (len(audio), hashlib.sha256(audio).hexdigest())}
+        with tempfile.TemporaryDirectory() as directory, patch("qualification_corpus.AMI_RECORDINGS", pins):
+            target = Path(directory)
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                extract_ami_recordings([{"path": name, "bytes": b"x" * len(audio)}], target)
+            self.assertEqual(list(target.iterdir()), [])
+            with self.assertRaisesRegex(ValueError, "missing"):
+                extract_ami_recordings([], target)
+            extract_ami_recordings([{"path": "../other.wav", "bytes": audio},
+                                    {"path": name, "bytes": audio}], target)
+            self.assertEqual([p.name for p in target.iterdir()], [name])
+            self.assertEqual((target / name).read_bytes(), audio)
 
     def test_ami_merges_speakers_and_excludes_punctuation(self):
         buffer = io.BytesIO()

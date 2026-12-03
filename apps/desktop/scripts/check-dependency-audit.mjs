@@ -2,14 +2,21 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+export const desktopReleaseTargets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"];
+
 /** Reject new findings; exceptions are exact, expiring and severity-sensitive. */
-export function evaluateAudits(npm, cargo, lock, policy, today) {
+export function evaluateAudits(npm, cargo, lock, policy, today, desktopPackages = {}) {
   const findings = [], failures = [];
   const accept = (finding) => {
     const exception = policy.exceptions.find((entry) =>
       ["id", "package", "version", "kind"].every((key) => entry[key] === finding[key]));
     const accepted = exception && exception.expires >= today && exception.reason?.trim()
-      && !["high", "critical", "vulnerability"].includes(finding.kind);
+      && !["high", "critical", "vulnerability"].includes(finding.kind)
+      && (!exception.absentFromDesktopRelease || desktopReleaseTargets.every((target) => {
+        const packages = desktopPackages[target];
+        return Array.isArray(packages) && packages.includes("polarbear-desktop")
+          && packages.length > 1 && !packages.includes(finding.package);
+      }));
     findings.push({ ...finding, status: accepted ? "PASS" : "FAIL", exception: accepted ? exception : null });
     if (!accepted) failures.push(`${finding.id}: ${finding.package}@${finding.version} (${finding.kind})`);
   };
@@ -43,10 +50,10 @@ export function evaluateAudits(npm, cargo, lock, policy, today) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [npmPath, cargoPath, output] = process.argv.slice(2);
-  if (!output) throw new Error("Usage: check-dependency-audit.mjs NPM_JSON CARGO_JSON OUTPUT_JSON");
+  const [npmPath, cargoPath, output, packageGraphs] = process.argv.slice(2);
+  if (!output) throw new Error("Usage: check-dependency-audit.mjs NPM_JSON CARGO_JSON OUTPUT_JSON [DESKTOP_PACKAGES_JSON]");
   const read = async (path) => JSON.parse(await readFile(path, "utf8"));
-  const report = evaluateAudits(await read(npmPath), await read(cargoPath), await read("package-lock.json"), await read("docs/engineering/dependency-exceptions.json"), new Date().toISOString().slice(0, 10));
+  const report = evaluateAudits(await read(npmPath), await read(cargoPath), await read("package-lock.json"), await read("docs/engineering/dependency-exceptions.json"), new Date().toISOString().slice(0, 10), packageGraphs ? await read(packageGraphs) : {});
   await writeFile(output, JSON.stringify(report, null, 2) + "\n");
   console.log(`${report.status}: ${report.findings.length} dependency findings reviewed`);
   for (const failure of report.failures) console.error(failure);
