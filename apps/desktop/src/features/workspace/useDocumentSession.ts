@@ -14,6 +14,8 @@ import { WorkspacePathMutations, remapWorkspaceDocumentPaths, remapWorkspaceTree
 import { containsWorkspacePath, omitDocumentIds, planDeletedDocuments, projectWorkspaceEntry, removeWorkspaceEntry } from "./workspaceEntryCompletion";
 import { chooseMarkdownFile, chooseMarkdownSavePath, chooseWorkspaceFolder, createMarkdownFile, createWorkspaceDirectory, deleteWorkspaceEntry, duplicateWorkspaceEntry, listWorkspaceFiles, loadMarkdownFile, moveEntry, openMarkdownFile, renameEntry, saveMarkdownFile, takePendingOpenFiles, writeMarkdownFile, type MarkdownSaveResult } from "../../features/workspace/tauriWorkspaceAdapter";
 import { workspaceDocumentSaveConflict, workspaceSaveFailureKey } from "../../features/workspace/workspaceSaveError";
+import { DRAFT_IMAGE_PREFIX, releaseDraftImages, retainDraftImages, transferDraftImages } from "../editor/draftImages";
+import { prepareDraftImages, withoutDraftImagesForTitle } from "./saveDraftImages";
 import { saveWorkspaceDocuments } from "../../features/workspace/saveWorkspaceDocuments";
 import { DocumentNavigation } from "../../features/workspace/documentNavigation";
 import { useI18n } from "../../shared/i18n/I18nProvider";
@@ -25,6 +27,7 @@ import { useImmediateSessionState } from "./useImmediateSessionState";
 import { confirmDocumentClose } from "./tauriWorkspaceAdapter";
 
 const initialWorkspace: WorkspaceItem[] = [];
+const unchangedMarkdown = (markdown: string) => markdown;
 
 const initialDocuments: WorkspaceDocumentMap = {
   "untitled:1": "",
@@ -77,6 +80,16 @@ export function useDocumentSession({
   const [documentRevisions, setDocumentRevisions] = useState<Record<string, string>>({});
   const [activeFileId, setActiveFileId, activeFileIdRef] = useImmediateSessionState("untitled:1");
   const [openFileIds, setOpenFileIds, openFileIdsRef] = useImmediateSessionState<string[]>(["untitled:1"]);
+  const previousOpenFileIds = useRef(openFileIds);
+  useLayoutEffect(() => {
+    for (const id of previousOpenFileIds.current) {
+      if (!openFileIds.includes(id)) releaseDraftImages(id);
+    }
+    previousOpenFileIds.current = openFileIds;
+  }, [openFileIds]);
+  useLayoutEffect(() => () => {
+    for (const id of openFileIdsRef.current) releaseDraftImages(id);
+  }, [openFileIdsRef]);
   const [documentWorkspaceRoots, setDocumentWorkspaceRoots] = useState<Record<string, string>>({});
   const [documentRelativePaths, setDocumentRelativePaths] = useState<Record<string, string>>({});
   const [documentTitles, setDocumentTitles] = useState<Record<string, string>>(
@@ -359,6 +372,7 @@ export function useDocumentSession({
     }
 
     documentReads.invalidate(activeFileId);
+    retainDraftImages(activeFileId, value);
     setDocuments((currentDocuments) => ({
       ...currentDocuments,
       [activeFileId]: value,
@@ -775,7 +789,7 @@ export function useDocumentSession({
 
     if (saveAs || isUntitledDocument(fileId)) {
       const selectedPath = await chooseMarkdownSavePath(
-        deriveDefaultMarkdownFileName(content, tabName, t("top.untitled")),
+        deriveDefaultMarkdownFileName(withoutDraftImagesForTitle(content), tabName, t("top.untitled")),
       );
       if (!selectedPath) {
         setStatusMessage(t("status.saveCancelled"));
@@ -784,19 +798,24 @@ export function useDocumentSession({
       if (!isSameDocument()) return null;
 
       const markdownFilePath = ensureMarkdownFilePath(selectedPath);
-      const saved = await writeMarkdownFile({
-        filePath: markdownFilePath,
-        markdownContent: content,
-      });
-
       const workspacePath = parentPathOf(markdownFilePath);
       const relativePath = fileNameOf(markdownFilePath);
+      const replaceDraftSources = content.includes(DRAFT_IMAGE_PREFIX)
+        ? await prepareDraftImages(content, workspacePath, relativePath) : unchangedMarkdown;
+      if (!isSameDocument()) return null;
+      const savedContent = replaceDraftSources(content);
+      const saved = await writeMarkdownFile({
+        filePath: markdownFilePath,
+        markdownContent: savedContent,
+      });
+
       // Allocate from the completion-time registry; another tab may have opened during IPC.
       const nextDocumentId = allocateSavedDocumentId(fileId, workspacePath, relativePath);
       if (!isSameDocument()) return null;
       const currentContent = getCurrentDocument(fileId);
       if (currentContent === undefined) return null;
-      const stillDirty = currentContent !== content;
+      const stillDirty = replaceDraftSources(currentContent) !== savedContent;
+      transferDraftImages(fileId, nextDocumentId);
 
       flushSync(() => {
       if (activeFileIdRef.current === fileId) {
@@ -806,7 +825,7 @@ export function useDocumentSession({
       setDocuments((currentDocuments) => {
         const nextDocuments = { ...currentDocuments };
         delete nextDocuments[fileId];
-        nextDocuments[nextDocumentId] = currentDocuments[fileId] ?? currentContent;
+        nextDocuments[nextDocumentId] = replaceDraftSources(currentDocuments[fileId] ?? currentContent);
         return nextDocuments;
       });
       setDocumentRevisions((currentRevisions) => {
@@ -860,7 +879,7 @@ export function useDocumentSession({
       } catch {
         setStatusMessage(t("status.savedTreeRefreshFailed", { path: relativePath }));
       }
-      return isSavedDocument?.() && getCurrentDocument(nextDocumentId) === content ? nextDocumentId : null;
+      return isSavedDocument?.() && getCurrentDocument(nextDocumentId) === savedContent ? nextDocumentId : null;
     }
 
     const tabWorkspaceRoot = documentWorkspaceRootForId(
@@ -875,12 +894,16 @@ export function useDocumentSession({
       return null;
     }
 
+    const replaceDraftSources = content.includes(DRAFT_IMAGE_PREFIX)
+      ? await prepareDraftImages(content, tabWorkspaceRoot, tabRelativePath) : unchangedMarkdown;
+    if (!isSameDocument()) return null;
+    const savedContent = replaceDraftSources(content);
     let saved: MarkdownSaveResult;
     try {
       saved = await saveMarkdownFile({
         workspaceRoot: tabWorkspaceRoot,
         relativePath: tabRelativePath,
-        markdownContent: content,
+        markdownContent: savedContent,
         expectedRevision: documentRevisions[fileId],
       });
     } catch (error) {
@@ -895,8 +918,10 @@ export function useDocumentSession({
     if (!isSameDocument()) return null;
     const currentContent = getCurrentDocument(fileId);
     if (currentContent === undefined) return null;
-    const stillDirty = currentContent !== content;
+    const nextContent = replaceDraftSources(currentContent);
+    const stillDirty = nextContent !== savedContent;
     flushSync(() => {
+    if (nextContent !== currentContent) setDocuments((current) => ({ ...current, [fileId]: nextContent }));
     setDocumentRevisions((currentRevisions) => ({
       ...currentRevisions,
       [fileId]: saved.revision,

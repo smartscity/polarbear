@@ -5,6 +5,8 @@ import { RepositoryWorkflowDialogs } from "./features/repository/RepositoryWorkf
 import { useEffect, useMemo, useRef, useState } from "react";
 import { findNext, findPrevious, openSearchPanel } from "@codemirror/search";
 import type { EditorView } from "@codemirror/view";
+import { registerDraftImage, type ClipboardImage } from "./features/editor/draftImages";
+import { prepareClipboardImage, type ImagePasteHandler } from "./features/editor/imagePasteExtension";
 import { MarkdownEditor, type MarkdownEditorView } from "./features/editor/components/MarkdownEditor";
 import { InsertCodeFenceDialog } from "./features/editor/components/InsertCodeFenceDialog";
 import { InsertTableDialog } from "./features/editor/components/InsertTableDialog";
@@ -331,7 +333,7 @@ export function App() {
     }
   };
 
-  const ensureSavedMarkdownAssetTarget = async (): Promise<boolean> => {
+  const ensureSavedMarkdownAssetTarget = (): boolean => {
     if (!activeFileId || isUntitledDocument(activeFileId)) {
       setStatusMessage(t("status.saveBeforeImage"));
       return false;
@@ -346,7 +348,7 @@ export function App() {
   };
 
   const insertImageFromPath = async (sourcePath: string) => {
-    if (!(await ensureSavedMarkdownAssetTarget())) {
+    if (!ensureSavedMarkdownAssetTarget()) {
       return;
     }
 
@@ -364,7 +366,7 @@ export function App() {
   };
 
   const insertImageFromDialog = async () => {
-    if (!(await ensureSavedMarkdownAssetTarget())) {
+    if (!ensureSavedMarkdownAssetTarget()) {
       return;
     }
 
@@ -378,42 +380,65 @@ export function App() {
     }
   };
 
-  const pasteImageItems = async (
-    items: DataTransferItemList,
-    insertMarkdown?: (markdown: string) => void,
+  const isImageTargetCurrent = useEventCallback((fileId: string, root: string, path: string) =>
+    activeFileId === fileId && activeDocumentRoot === root && activeRelativePath === path && activeSurface === "workspace"
+  );
+
+  const pasteImage: ImagePasteHandler = useEventCallback(async (
+    imageFile: File,
+    insertMarkdown: (markdown: string) => void,
+    onReadFailure: () => void,
   ) => {
-    if (!(await ensureSavedMarkdownAssetTarget())) {
+    const draft = isUntitledDocument(activeFileId);
+    if (!draft && !ensureSavedMarkdownAssetTarget()) return;
+    const view = editorViewRef.current;
+    const originalDocument = view?.state.doc;
+    const canInsert = () => view && editorViewRef.current === view && view.state.doc === originalDocument
+      && isImageTargetCurrent(activeFileId, activeDocumentRoot, activeRelativePath);
+    let image: ClipboardImage;
+    try {
+      const prepared = prepareClipboardImage(imageFile);
+      image = prepared instanceof Promise ? await prepared : prepared;
+    } catch {
+      if (canInsert()) onReadFailure();
+      else setStatusMessage(t("status.imagePasteTargetChanged"));
+      return;
+    }
+    if (!canInsert()) {
+      setStatusMessage(t("status.imagePasteTargetChanged"));
       return;
     }
 
-    const imageItem = [...items].find((item) => item.type.startsWith("image/"));
-    const imageFile = imageItem?.getAsFile();
-
-    if (!imageFile) {
+    if (draft) {
+      const source = registerDraftImage(activeFileId, image);
+      insertMarkdown(`![image](${source})\n`);
+      setStatusMessage(t("status.draftImageInserted"));
       return;
     }
 
     try {
-      const bytes = [...new Uint8Array(await imageFile.arrayBuffer())];
-      const extension = imageFile.type.split("/").at(-1) ?? "png";
+      const bytes = new Uint8Array(await image.blob.arrayBuffer());
+      if (!canInsert()) {
+        setStatusMessage(t("status.imagePasteTargetChanged"));
+        return;
+      }
       const asset = await saveImageAsset({
         workspaceRoot: activeDocumentRoot,
         markdownRelativePath: activeRelativePath,
-        fileName: `image-${timestampForFileName()}.${extension}`,
-        imageBytes: bytes,
-        extension,
+        fileName: `image-${timestampForFileName()}.${image.extension}`,
+        imageBytes: Array.from(bytes),
+        extension: image.extension,
       });
-      const imageMarkdown = `${asset.markdownInsertText}\n`;
-      if (insertMarkdown) {
-        insertMarkdown(imageMarkdown);
-      } else {
-        insertMarkdownAtSelection(imageMarkdown);
+      if (!canInsert()) {
+        setStatusMessage(t("status.imageSavedWithoutLink", { path: asset.assetRelativePath }));
+        return;
       }
+      insertMarkdown(`${asset.markdownInsertText}\n`);
       setStatusMessage(t("status.insertedPath", { path: asset.assetRelativePath }));
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : String(error));
     }
-  };
+  });
 
   const commandRuntimeContext = useMemo<CommandRuntimeContext>(() => ({
     activeDocumentId: activeFileId,
@@ -872,9 +897,7 @@ export function App() {
                             (filePath) => void insertImageFromPath(filePath),
                           );
                         }}
-                        onImagePaste={(items: DataTransferItemList) => {
-                          void pasteImageItems(items);
-                        }}
+                        onImagePaste={pasteImage}
                         onMarkdownChange={updateActiveDocument}
                       />
                     ) : null}
@@ -884,12 +907,7 @@ export function App() {
                         onClipboardStatus={setStatusMessage}
                         markdownContent={markdownContent}
                         onEditorReady={handleEditorReady}
-                        onImagePaste={(
-                          items: DataTransferItemList,
-                          insertMarkdown?: (markdown: string) => void,
-                        ) => {
-                          void pasteImageItems(items, insertMarkdown);
-                        }}
+                        onImagePaste={pasteImage}
                         onImageDrop={(filePaths) => {
                           filePaths.forEach(
                             (filePath) => void insertImageFromPath(filePath),

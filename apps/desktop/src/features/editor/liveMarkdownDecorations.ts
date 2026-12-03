@@ -273,7 +273,7 @@ function buildTyporaDecorations(
     if (previewBlock && position === previewBlock.from) {
       if (
         previewBlock.type === "table" ||
-        !isSelectionInsideRange(state, previewBlock.from, previewBlock.to)
+        !isSelectionInsideRange(state, previewBlock.from, previewBlock.to, previewBlock.type === "image" && previewBlock.from === 0)
       ) {
         addDecorationRange(
           ranges,
@@ -441,10 +441,10 @@ function toDiagramPreviewBlock(
   };
 }
 
-function isSelectionInsideRange(state: EditorState, from: number, to: number): boolean {
-  return state.selection.ranges.some((range) => {
-    return range.from >= from && range.to <= to;
-  });
+function isSelectionInsideRange(state: EditorState, from: number, to: number, excludeStartCursor = false): boolean {
+  return state.selection.ranges.some((range) =>
+    range.from >= from && range.to <= to && !(excludeStartCursor && range.empty && range.head === from)
+  );
 }
 
 function decorateMarkdownLine(

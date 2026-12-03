@@ -5,6 +5,7 @@ import { resolveMarkdownAsset } from "../../workspace/tauriWorkspaceAdapter";
 import { allowEditorVerticalScroll, markMarkdownPreviewBlock, revealMarkdownBlockSource, scheduleEditorMeasureFromDom } from "../widgets/markdownBlockDom";
 import { renderMathText } from "../markdown/mathText";
 import { isRemoteOrDataImage, parseHtmlAttributes } from "../markdown/liveMarkdownSyntax";
+import { getDraftImage } from "../draftImages";
 import type { PreviewBlock } from "../markdown/previewBlocks";
 
 export class HorizontalRuleWidget extends WidgetType {
@@ -250,7 +251,8 @@ export class MarkdownImagePreviewWidget extends WidgetType {
     allowEditorVerticalScroll(wrapper);
     wrapper.addEventListener("mousedown", (event) => {
       event.preventDefault();
-      revealMarkdownBlockSource(wrapper, this.params.from);
+      // Position zero is the default cursor when opening a document. A click enters the image syntax.
+      revealMarkdownBlockSource(wrapper, Math.max(1, this.params.from));
     });
 
     const image = document.createElement("img");
@@ -265,8 +267,10 @@ export class MarkdownImagePreviewWidget extends WidgetType {
 
     wrapper.append(image, caption);
 
-    if (isRemoteOrDataImage(this.params.src)) {
-      image.src = this.params.src;
+    const draft = getDraftImage(this.params.src);
+    if (draft || isRemoteOrDataImage(this.params.src)) {
+      image.src = draft?.url ?? this.params.src;
+      if (draft) caption.textContent = this.params.alt || translateCurrent("diagram.imageAlt");
       scheduleEditorMeasureFromDom(wrapper);
       return wrapper;
     }

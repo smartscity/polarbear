@@ -55,7 +55,7 @@ export function TyporaLiveEditor({
   const paneRef = useRef<HTMLElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const onEditorReadyRef = useRef(onEditorReady);
-  const onImagePasteRef = useRef(onImagePaste);
+
   const [, setDebugRevision] = useState(0);
   const liveDebugEnabled = isLiveDebugEnabled();
   const liveDebugPanelEnabled = isLiveDebugPanelEnabled();
@@ -77,14 +77,6 @@ export function TyporaLiveEditor({
   useEffect(() => {
     onEditorReadyRef.current = onEditorReady;
   }, [onEditorReady]);
-
-  useEffect(() => {
-    onImagePasteRef.current = onImagePaste;
-  }, [onImagePaste]);
-
-  const stableImagePasteHandler = useCallback<ImagePasteHandler>((items, insertMarkdown) => {
-    onImagePasteRef.current?.(items, insertMarkdown);
-  }, []);
 
   const reportLiveDebug = useCallback((source: string, extra: Partial<LiveDebugState> = {}) => {
     if (!liveDebugEnabled) {
@@ -120,7 +112,7 @@ export function TyporaLiveEditor({
       markdownLanguage(),
       search({ top: true }),
       createLinkClickExtension(),
-      createImagePasteExtension(stableImagePasteHandler),
+      createImagePasteExtension(onImagePaste, onClipboardStatus, "live"),
       typoraLiveDecorations({
         activeFileId,
         keybindingOverrides: userSettings.keybindings,
@@ -128,7 +120,7 @@ export function TyporaLiveEditor({
       }),
       EditorView.lineWrapping,
     ],
-    [activeFileId, onClipboardStatus, stableImagePasteHandler, userSettings.keybindings, workspaceRoot],
+    [activeFileId, onClipboardStatus, onImagePaste, userSettings.keybindings, workspaceRoot],
   );
 
   useCodeFenceLanguageHover(paneRef);
