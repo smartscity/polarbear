@@ -41,8 +41,11 @@
   background: var(--color-hover-background, #f0f2f5);
 }
 
-.activity-rail-feedback {
+.activity-rail-bottom {
   margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .activity-rail svg {

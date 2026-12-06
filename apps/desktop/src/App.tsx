@@ -1,3 +1,4 @@
+import { AppUpdateControl } from "./features/update/AppUpdateControl";
 import { UpdateSession } from "./features/update/updateSession";
 import { tauriUpdatePort } from "./features/update/tauriUpdateAdapter";
 import { useRepositoryWorkflow } from "./features/repository/useRepositoryWorkflow";
@@ -37,7 +38,7 @@ import { chooseImageFile, copyImageAsset, revealInFileManager, saveImageAsset } 
 import { openNewAppWindow } from "./shared/tauri/openNewAppWindow";
 import { useI18n } from "./shared/i18n/I18nProvider";
 import { removePolarbearDebugOverlays } from "./features/zoom/appZoomRuntime";
-import { readStoredDebugEnabled, storeDebugEnabled } from "./shared/debug/debugSettings";
+import { storeDebugEnabled } from "./shared/debug/debugSettings";
 import { APP_EVENTS } from "./shared/events/appEvents";
 import { PRODUCT_CONFIG } from "./shared/config/productConfig";
 import { useVocabReading } from "./features/vocab/useVocabReading";
@@ -72,7 +73,6 @@ export function App() {
   const isDocumentStructureOpen = layout.preferences.rightOpen;
   const setSidebarOpen = layout.setLeftOpen;
   const setIsDocumentStructureOpen = layout.setRightOpen;
-  const [debugEnabled, setDebugEnabled] = useState(readStoredDebugEnabled);
 
   const { zoomViewportRef, zoomCanvasSizeRef, zoomCanvasRef, appZoomCanvasSizeStyle,
     appZoomCanvasStyle, requestCanvasViewportSync, runAppZoomCommand } = useAppZoom({
@@ -122,14 +122,11 @@ export function App() {
     [markdownContent],
   );
   useEffect(() => {
-    storeDebugEnabled(debugEnabled);
-
-    if (!debugEnabled) {
-      removePolarbearDebugOverlays();
-    }
+    storeDebugEnabled(false);
+    removePolarbearDebugOverlays();
 
     window.dispatchEvent(new CustomEvent(APP_EVENTS.debugChanged));
-  }, [debugEnabled]);
+  }, []);
 
   useEffect(() => {
     if (viewMode === "preview") {
@@ -824,6 +821,7 @@ export function App() {
               contextLabel={t("context.surface")}
               workspaceLabel={t("context.workspace")}
               feedbackLabel={t("navigation.feedback")}
+              updateControl={<AppUpdateControl session={updateSession} guard={documentSession.runWithSessionClosing} />}
               onSelect={(surface) => executeCommand(surface === "workspace" ? "surface.workspace" : "surface.context")}
             />
             {activeSurface === "workspace" ? <AppShell
@@ -835,7 +833,6 @@ export function App() {
               activeFileName={activeFileName}
               characterCount={markdownContent.length}
               collapseVersion={collapseVersion}
-              debugEnabled={debugEnabled}
               documentStructureItems={documentStructureItems}
               dirtyFileIds={dirtyWorkspacePaths}
               executeCommand={executeCommand}
@@ -856,7 +853,6 @@ export function App() {
               workspaceRoot={workspaceRoot}
               workspaceItems={workspaceItems}
               onCloseTab={(tabId) => void closeTab(tabId)}
-              onDebugToggle={() => setDebugEnabled((isEnabled) => !isEnabled)}
               onNewTab={() => executeCommand("file.newFile")}
               onRenameCancel={documentSession.cancelRename}
               onRenameConfirm={(item, nextName) => void confirmRename(item, nextName)}

@@ -25,24 +25,36 @@ async function updaterFixture(page: Page, choice = "Cancel", saveFails = false) 
   await page.goto("/");
 }
 
-async function download(page: Page) {
+async function findUpdate(page: Page) {
   await menuItem(page, "About Polarbear");
   await page.getByRole("button", { name: "Check for updates", exact: true }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Version 1.2.0 is available." })).toBeVisible();
+  await expect(page.locator(".app-update-trigger")).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+}
+
+async function download(page: Page) {
+  await findUpdate(page);
+  await page.locator(".app-update-trigger").click();
+  await expect(page.getByRole("dialog").getByRole("status").filter({ hasText: "Version 1.2.0 is available." })).toBeVisible();
   await page.getByRole("button", { name: "Download update", exact: true }).click();
   await expect(page.getByRole("button", { name: "Install and restart", exact: true })).toBeVisible();
 }
 
-test("update checks require a click and closing About retains the downloaded package", async ({ page }) => {
+test("update checks require a click and the left rail retains the downloaded package", async ({ page }) => {
   await updaterFixture(page);
+  await expect(page.locator(".app-update-trigger")).toHaveCount(0);
   await menuItem(page, "About Polarbear");
   expect(await page.evaluate(() => (window as any).__updateCalls.includes("plugin:updater|check"))).toBe(false);
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await download(page);
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  await menuItem(page, "About Polarbear");
+  await expect(page.locator(".app-update-trigger")).toHaveAccessibleName(/Ready to restart/);
+  await page.locator(".app-update-trigger").click();
   await expect(page.getByRole("button", { name: "Install and restart", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/app-update-ready.png" });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".app-update-trigger")).toBeFocused();
 });
 
 for (const scenario of ["cancel", "save failure", "save", "discard"]) {
@@ -66,5 +78,96 @@ for (const scenario of ["cancel", "save failure", "save", "discard"]) {
       await expect(editor).toContainText("unsaved update test");
       await expect(page.locator(".window-tab-dirty")).toHaveCount(1);
     }
+  });
+}
+
+
+test("manual builds offer downloads without claiming an update or contacting the updater", async ({ page }) => {
+  await updaterFixture(page);
+  await page.evaluate(() => {
+    const state = window as any;
+    const original = state.__TAURI_INTERNALS__.invoke;
+    state.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === "app_update_configured") return false;
+      if (command === "open_external_url") { state.__downloadUrl = args.url; return; }
+      return original(command, args);
+    };
+  });
+  await menuItem(page, "About Polarbear");
+  await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Download from GitHub", exact: true })).toBeVisible();
+  await expect(page.locator(".app-update-trigger")).toHaveCount(0);
+  await expect(page.locator(".app-update-dot")).toHaveCount(0);
+  await page.getByRole("button", { name: "Download from GitHub", exact: true }).click();
+  expect(await page.evaluate(() => (window as any).__downloadUrl)).toBe("https://github.com/smartscity/polarbear/releases/latest");
+  expect(await page.evaluate(() => (window as any).__updateCalls.includes("plugin:updater|check"))).toBe(false);
+});
+
+test("update notice remains accessible in a narrow Chinese workspace", async ({ page }) => {
+  await updaterFixture(page);
+  await findUpdate(page);
+  await page.setViewportSize({ width: 600, height: 500 });
+  await page.getByRole("combobox", { name: "Language", exact: true }).selectOption("zh-CN");
+  const trigger = page.locator(".app-update-trigger");
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "应用更新" })).toBeVisible();
+  await expect(trigger).toHaveAccessibleName(/有可用更新/);
+  const box = await page.getByRole("dialog").boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(600);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(500);
+  await page.screenshot({ path: "test-results/app-update-available-zh.png" });
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(page.locator(".app-update-dot")).toBeVisible();
+});
+
+test("download progress stays visible in the rail after dismissing the panel", async ({ page }) => {
+  await updaterFixture(page);
+  await page.evaluate(() => {
+    const state = window as any;
+    const original = state.__TAURI_INTERNALS__.invoke;
+    state.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === "plugin:updater|download") {
+        args.onEvent.onmessage({ event: "Started", data: { contentLength: 100 } });
+        args.onEvent.onmessage({ event: "Progress", data: { chunkLength: 50 } });
+        return new Promise((resolve) => { state.__finishDownload = () => resolve(9877); });
+      }
+      return original(command, args);
+    };
+  });
+  await findUpdate(page);
+  await page.locator(".app-update-trigger").click();
+  await page.getByRole("button", { name: "Download update", exact: true }).click();
+  await expect(page.getByRole("progressbar")).toHaveAttribute("value", "50");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".app-update-ring")).toBeVisible();
+  await page.locator(".app-update-trigger").click();
+  await expect(page.getByRole("progressbar")).toHaveAttribute("value", "50");
+  await page.evaluate(() => (window as any).__finishDownload());
+  await expect(page.getByRole("button", { name: "Install and restart", exact: true })).toBeVisible();
+});
+
+
+for (const result of ["current", "error"]) {
+  test(`the rail hides the download icon when the check result is ${result}`, async ({ page }) => {
+    await updaterFixture(page);
+    await page.evaluate((result) => {
+      const state = window as any;
+      const original = state.__TAURI_INTERNALS__.invoke;
+      state.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+        if (command === "plugin:updater|check") {
+          if (result === "error") throw new Error("Offline");
+          return null;
+        }
+        return original(command, args);
+      };
+    }, result);
+    await menuItem(page, "About Polarbear");
+    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+    await expect(page.getByRole("dialog").getByRole("status")).toContainText(result === "current" ? "You are up to date." : "The update could not be completed.");
+    await expect(page.locator(".app-update-trigger")).toHaveCount(0);
   });
 }

@@ -1,12 +1,13 @@
 # Desktop application updates
 
-Polarbear supports user-initiated, signed application updates on macOS and Windows. Open **About Polarbear → Check for updates → Download update → Install and restart**. This replaces the packaged application and requires a restart. It does not replace frontend resources in a running process.
+Polarbear supports user-initiated, signed application updates on macOS and Windows. Use **About Polarbear → Check for updates** to check manually. Only a confirmed update shows the **download icon at the bottom of the left activity rail → Download update → Install and restart**. The rail stays empty before checking, when up to date, when unconfigured, or when a check fails. The icon shows a notification dot when an update is available, a progress ring during downloads, and a restart icon when ready. Closing the panel preserves the download. Manual installer builds offer a GitHub download link when signed updates are not configured. This replaces the packaged application and requires a restart. It does not replace frontend resources in a running process.
 
 ## Ownership and behavior
 
 | Owner | Responsibility |
 | --- | --- |
-| `UpdateSession` | One update resource, serialized operations, progress, failure/retry state, resource disposal. Its lifetime belongs to `App`, independently of the About dialog. |
+| `UpdateSession` | One update resource, serialized operations, progress, failure/retry state, resource disposal. Its lifetime belongs to `App`, independently of the update panel. |
+| `AppUpdateControl` | Left-rail entry, session-derived badge/progress, accessible panel visibility and return focus. It performs no background checks and owns no download resource. |
 | `tauriUpdateAdapter` | Tauri updater/process integration, 30-second check timeout and 10-minute download timeout. |
 | `useDocumentSession.runWithSessionClosing` | Existing save/discard/cancel prompt, save completion checks, exclusion of conflicting file operations, and the non-interactive installation boundary. |
 | `app_update` | Configuration availability and native caption shutdown before installation. |
@@ -21,7 +22,7 @@ The update controller uses an explicit state machine and a narrow framework adap
 - The session becomes non-interactive before native preparation/installation. Installation failure reopens interaction and requires a new check; restart failure retains the installed state and offers restart without installing twice.
 - The caption helper is stopped before Windows launches its installer. The native exit handler preserves the restart exit code while draining caption shutdown.
 - Network errors, missing release assets and signature failures are errors, never “up to date.” Check/download failures allow explicit retry; there is no unbounded automatic retry.
-- Closing About keeps the update in the application session. Closing the application discards it. No background polling or download cancellation is provided in this version; requests have bounded timeouts.
+- Closing the update panel keeps the update in the application session. Closing the application discards it. No background polling or download cancellation is provided in this version; requests have bounded timeouts.
 - Release notes are displayed as plain text.
 - The Memory Engine update policy remains independent and unchanged.
 

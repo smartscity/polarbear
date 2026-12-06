@@ -10,3 +10,23 @@
 .app-update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .app-update-actions button { padding: 6px 10px; border-radius: 6px; }
 .app-update-error { overflow-wrap: anywhere; font-size: 12px; }
+
+.activity-rail .app-update-trigger { position: relative; border-radius: 50%; flex-shrink: 0; }
+.activity-rail .app-update-trigger.has-update { color: var(--color-accent, #2383e2); background: var(--color-hover-background, #f0f2f5); }
+.app-update-trigger:focus-visible { outline: 2px solid var(--color-accent, #2383e2); outline-offset: 2px; }
+.app-update-dot { position: absolute; top: 1px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px var(--color-sidebar-background, #f7f7f7); }
+.activity-rail .app-update-ring { position: absolute; inset: 0; width: 36px; height: 36px; transform: rotate(-90deg); pointer-events: none; }
+.app-update-ring-track { opacity: .2; }
+.app-update-ring.indeterminate { animation: app-update-spin 1.4s linear infinite; }
+@keyframes app-update-spin { to { transform: rotate(270deg); } }
+@media (prefers-reduced-motion: reduce) { .app-update-ring.indeterminate { animation: none; } }
+.app-update-announcement { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.app-update-dialog { position: fixed; inset: auto auto 16px 60px; margin: 0; padding: 0; width: min(360px, calc(100vw - 76px)); max-height: calc(100dvh - 32px); overflow-y: auto; border: 1px solid var(--color-divider, #ddd); border-radius: 14px; background: var(--color-app-background, #fff); color: var(--color-text-primary, #2f3437); box-shadow: 0 8px 32px #0002; }
+.app-update-dialog::backdrop { background: transparent; }
+.app-update-dialog-content { padding: 18px; }
+.app-update-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.app-update-dialog h2 { margin: 0; font-size: 15px; }
+.app-update-dialog header button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; }
+.app-update-dialog header button:hover { background: var(--color-hover-background, #f0f2f5); }
+.app-update-dialog .app-update { margin-bottom: 0; }
+.app-update-dialog button:focus-visible { outline: 2px solid var(--color-accent, #2383e2); outline-offset: 2px; }

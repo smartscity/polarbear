@@ -10,11 +10,9 @@ import { Settings2, Github } from "lucide-react";
 type StatusBarProps = {
   activeFileName: string;
   characterCount: number;
-  debugEnabled: boolean;
   isDirty: boolean;
   syncMessage: string;
   syncState: "idle" | "busy" | "success" | "error";
-  onDebugToggle: () => void;
   onSync: () => void;
   onSettings: () => void;
 };
@@ -22,11 +20,9 @@ type StatusBarProps = {
 export function StatusBar({
   activeFileName,
   characterCount,
-  debugEnabled,
   isDirty,
   syncMessage,
   syncState,
-  onDebugToggle,
   onSync,
   onSettings
 }: StatusBarProps) {
@@ -78,16 +74,6 @@ export function StatusBar({
           onClick={onSync}
         >
           <span aria-hidden="true">↻</span>
-        </button>
-        <button
-          type="button"
-          className={`status-debug-toggle ${debugEnabled ? "active" : ""}`}
-          aria-label={t("status.debug")}
-          aria-pressed={debugEnabled}
-          title={t("status.debug")}
-          onClick={onDebugToggle}
-        >
-          <span aria-hidden="true">{"{}"}</span>
         </button>
         <a
           className="designer-credit"

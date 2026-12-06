@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { MessageSquare } from "lucide-react";
 import { PRODUCT_CONFIG } from "../../shared/config/productConfig";
 import { openExternalUrl } from "../../shared/tauri/openExternalUrl";
@@ -10,6 +11,7 @@ type ActivityRailProps = {
   workspaceLabel: string;
   contextLabel: string;
   feedbackLabel: string;
+  updateControl: ReactNode;
 };
 
 export function ActivityRail({
@@ -18,6 +20,7 @@ export function ActivityRail({
   workspaceLabel,
   contextLabel,
   feedbackLabel,
+  updateControl,
 }: ActivityRailProps) {
   return (
     <nav className="activity-rail" aria-label={workspaceLabel}>
@@ -41,15 +44,18 @@ export function ActivityRail({
       >
         <ContextIcon />
       </button>
-      <button
-        type="button"
-        className="activity-rail-feedback"
-        aria-label={feedbackLabel}
-        title={feedbackLabel}
-        onClick={() => void openExternalUrl(PRODUCT_CONFIG.issuesUrl)}
-      >
-        <MessageSquare aria-hidden="true" />
-      </button>
+      <div className="activity-rail-bottom">
+        {updateControl}
+        <button
+          type="button"
+          className="activity-rail-feedback"
+          aria-label={feedbackLabel}
+          title={feedbackLabel}
+          onClick={() => void openExternalUrl(PRODUCT_CONFIG.issuesUrl)}
+        >
+          <MessageSquare aria-hidden="true" />
+        </button>
+      </div>
     </nav>
   );
 }

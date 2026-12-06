@@ -21,7 +21,6 @@ type AppShellProps = {
   characterCount: number;
   children: ReactNode;
   collapseVersion: number;
-  debugEnabled: boolean;
   documentStructureItems: DocumentStructureItem[];
   dirtyFileIds: Set<string>;
   executeCommand: ExecuteAppCommand;
@@ -42,7 +41,6 @@ type AppShellProps = {
   workspaceRoot: string;
   workspaceItems: WorkspaceItem[];
   onCloseTab: (tabId: string) => void;
-  onDebugToggle: () => void;
   onNewTab: () => void;
   onRenameCancel: () => void;
   onRenameConfirm: (item: WorkspaceItem, nextName: string) => void;
@@ -64,7 +62,6 @@ export function AppShell({
   characterCount,
   children,
   collapseVersion,
-  debugEnabled,
   documentStructureItems,
   dirtyFileIds,
   executeCommand,
@@ -80,7 +77,6 @@ export function AppShell({
   workspaceRoot,
   workspaceItems,
   onCloseTab,
-  onDebugToggle,
   onNewTab,
   onRenameCancel,
   onRenameConfirm,
@@ -210,11 +206,9 @@ export function AppShell({
         onSettings={() => executeCommand("app.settings")}
         activeFileName={activeFileName}
         characterCount={characterCount}
-        debugEnabled={debugEnabled}
         isDirty={isDirty}
         syncMessage={syncMessage}
         syncState={syncState}
-        onDebugToggle={onDebugToggle}
         onSync={onSync}
       />
     </main>
