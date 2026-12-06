@@ -7,6 +7,14 @@ on:
         description: "Optional existing release tag (for example v0.9.1); leave empty to validate the selected branch"
         required: false
         type: string
+      release_mode:
+        description: "Manual installers, or installers with signed in-app updates"
+        required: true
+        default: manual
+        type: choice
+        options:
+          - manual
+          - signed
   push:
     branches:
       - main
@@ -31,6 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
+      signed_updates: ${{ inputs.release_mode == 'signed' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,6 +47,7 @@ jobs:
       - id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Check release signing settings
+        if: inputs.release_mode == 'signed'
         env:
           TAGGED_RELEASE: ${{ github.ref_type == 'tag' || inputs.release_tag != '' }}
           HAS_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY != '' }}
@@ -203,10 +213,23 @@ jobs:
           grep -n '"version"' package.json || true
 
       - name: Configure signed app updates
+        if: env.RELEASE_TAG != '' && needs.candidate.outputs.signed_updates == 'true'
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: node apps/desktop/scripts/app-updates.mjs configure
+
+      - name: Configure manual installers
+        if: needs.candidate.outputs.signed_updates != 'true'
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = 'apps/desktop/src-tauri/tauri.conf.json';
+          const config = JSON.parse(fs.readFileSync(path, 'utf8'));
+          config.bundle.createUpdaterArtifacts = false;
+          config.plugins.updater.pubkey = '';
+          fs.writeFileSync(path, JSON.stringify(config, null, 2) + '\n');
+          NODE
 
       - name: Build macOS DMG
         env:
@@ -218,11 +241,11 @@ jobs:
           npx tauri build --target universal-apple-darwin --bundles app,dmg
 
       - name: Stage signed macOS update
-        if: env.RELEASE_TAG != ''
+        if: env.RELEASE_TAG != '' && needs.candidate.outputs.signed_updates == 'true'
         run: node apps/desktop/scripts/app-updates.mjs stage macos
 
       - name: Preserve signed macOS update
-        if: env.RELEASE_TAG != ''
+        if: env.RELEASE_TAG != '' && needs.candidate.outputs.signed_updates == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: updater-macos
@@ -298,6 +321,9 @@ jobs:
 
           echo "Uploading $DMG_FILE to release $TAG"
           NOTES="Polarbear macOS DMG release."
+          if [[ "${{ needs.candidate.outputs.signed_updates }}" != true ]]; then
+            NOTES="Manual installation release for macOS and Windows. In-app updates are not enabled in this build. Build evidence: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
           if [[ "$APP_VERSION" == *-alpha.* ]]; then
             NOTES="Diagnostic recording preview. First-text latency above 5 seconds is advisory only for alpha releases; raw measurement failures remain in the workflow artifacts and summary. All other native, build and packaged-helper checks remain blocking. User-speech accuracy and two-hour stability are not qualified. Enable diagnostic audio explicitly in Live Caption before starting a session. Build evidence: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
@@ -307,6 +333,11 @@ jobs:
               --title "Polarbear ${APP_VERSION}" \
               --notes "$NOTES" \
               --draft
+
+          if [[ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" != true ]]; then
+            echo 'Refusing to replace artifacts of an already published release.'
+            exit 1
+          fi
 
           if [[ "$APP_VERSION" == *-* ]]; then
             gh release edit "$TAG" --prerelease
@@ -381,10 +412,24 @@ jobs:
           NODE
 
       - name: Configure signed app updates
+        if: needs.candidate.outputs.signed_updates == 'true'
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: node apps/desktop/scripts/app-updates.mjs configure
+
+      - name: Configure manual installers
+        if: needs.candidate.outputs.signed_updates != 'true'
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = 'apps/desktop/src-tauri/tauri.conf.json';
+          const config = JSON.parse(fs.readFileSync(path, 'utf8'));
+          config.bundle.createUpdaterArtifacts = false;
+          config.plugins.updater.pubkey = '';
+          fs.writeFileSync(path, JSON.stringify(config, null, 2) + '\n');
+          NODE
 
       - name: Build Windows NSIS installer
         env:
@@ -394,9 +439,11 @@ jobs:
         run: npx tauri build --bundles nsis
 
       - name: Stage signed Windows update
+        if: needs.candidate.outputs.signed_updates == 'true'
         run: node apps/desktop/scripts/app-updates.mjs stage windows
 
       - name: Preserve signed Windows update
+        if: needs.candidate.outputs.signed_updates == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: updater-windows
@@ -429,6 +476,7 @@ jobs:
   update_manifest:
     name: Publish complete updater manifest
     needs: [candidate, build_macos, build_windows]
+    if: needs.candidate.outputs.signed_updates == 'true' && needs.build_macos.outputs.release_tag != ''
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ needs.build_macos.outputs.release_tag }}
@@ -452,3 +500,41 @@ jobs:
         run: |
           gh release upload "$RELEASE_TAG" dist/updater/*.tar.gz dist/updater/*.exe dist/updater/*.sig --clobber
           gh release upload "$RELEASE_TAG" dist/updater/latest.json --clobber
+
+  publish_release:
+    name: Publish verified installers
+    needs: [candidate, build_macos, build_windows, update_manifest]
+    if: >-
+      ${{ !cancelled() && needs.build_macos.result == 'success' &&
+          needs.build_windows.result == 'success' &&
+          (needs.candidate.outputs.signed_updates != 'true' || needs.update_manifest.result == 'success') }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.build_macos.outputs.release_tag }}
+      APP_VERSION: ${{ needs.build_macos.outputs.app_version }}
+      SIGNED_UPDATES: ${{ needs.candidate.outputs.signed_updates }}
+    steps:
+      - name: Verify downloadable assets before publishing
+        run: |
+          gh release view "$RELEASE_TAG" --json isDraft,assets > release.json
+          node <<'NODE'
+          const fs = require('node:fs');
+          const release = JSON.parse(fs.readFileSync('release.json', 'utf8'));
+          if (!release.isDraft) throw new Error('Release must still be a draft');
+          const version = process.env.APP_VERSION;
+          const required = [`Polarbear_${version}.dmg`, `Polarbear_${version}_x64-setup.exe`];
+          if (process.env.SIGNED_UPDATES === 'true') required.push('latest.json');
+          for (const name of required) {
+            const asset = release.assets.find(asset => asset.name === name);
+            if (!asset || asset.size <= 0) throw new Error(`Missing or empty release asset: ${name}`);
+          }
+          NODE
+      - name: Publish GitHub Release
+        run: |
+          if [[ "$APP_VERSION" == *-* ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi
