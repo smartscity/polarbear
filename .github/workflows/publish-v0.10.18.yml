@@ -97,7 +97,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api repos/$GH_REPO/releases/tags/$RELEASE_TAG > release.json
+          gh api --paginate repos/$GH_REPO/releases --slurp > release-pages.json
+          python3 - <<'PY'
+          import json, os, pathlib
+          matches = [r for page in json.load(open('release-pages.json')) for r in page if r['tag_name'] == os.environ['RELEASE_TAG']]
+          assert len(matches) == 1, 'Expected one draft or published release for this tag'
+          pathlib.Path('release.json').write_text(json.dumps(matches[0]))
+          PY
           python3 - <<'PY'
           import json
           release = json.load(open('release.json'))
