@@ -20,19 +20,8 @@ on:
           - manual
           - signed
   push:
-    branches:
-      - main
     tags:
       - "v*"
-    paths:
-      - ".github/workflows/release.yml"
-      - ".github/workflows/caption-qualification.yml"
-      - "apps/desktop/src-tauri/**"
-      - "apps/desktop/scripts/**"
-      - "apps/desktop/package.json"
-      - "package-lock.json"
-      - "Cargo.toml"
-      - "Cargo.lock"
 
 concurrency:
   group: release-polarbear-${{ inputs.new_release_tag || inputs.release_tag || github.ref_name }}

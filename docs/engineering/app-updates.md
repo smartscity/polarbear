@@ -46,7 +46,7 @@ In signed mode, the macOS universal `.app.tar.gz` serves both `darwin-aarch64` a
 
 Both modes stage a draft Release while building. After both platform builds succeed, the publish job verifies that the expected DMG and Windows installer are nonempty, then publishes the Release. Signed mode additionally requires a successful manifest job and a nonempty `latest.json`. Stable releases become latest; prereleases do not. Existing public releases cannot be overwritten. For a new version, dispatch **Release Polarbear** from `main` with `new_release_tag` set to the requested version. The workflow freezes the dispatch commit, applies the same stable or alpha caption policy as a tag push, and creates the tag only after all required checks pass and both installers are present in the draft. A failed gate leaves the new tag unused. The final job verifies that the tag points at the frozen commit before publishing.
 
-Use `release_tag` only to build or retry an existing tag. It preserves the original tagged commit. Leave both tag inputs blank for branch validation without publication.
+Use `release_tag` only to build or retry an existing tag. It preserves the original tagged commit. Leave both tag inputs blank for branch validation without publication. Ordinary `main` pushes run Quality; installer builds are started only by an explicit dispatch or a version tag.
 
 The endpoint is `https://github.com/smartscity/polarbear/releases/latest/download/latest.json`. Publish the completed stable release only after package acceptance. Drafts and prereleases do not enter this stable channel. Do not rebuild or replace artifacts of an already public release; publish a new version instead. Linux packages and a prerelease update channel are outside the current release matrix.
 
