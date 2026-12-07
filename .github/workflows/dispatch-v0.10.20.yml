@@ -1,0 +1,25 @@
+name: Dispatch verified-source Polarbear release candidate
+on:
+  push:
+    branches: [codex/dispatch-v0.10.20]
+    paths: [.github/workflows/dispatch-v0.10.20.yml]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    if: github.repository == 'smartscity/polarbear'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CANDIDATE_BRANCH: codex/release-v0.10.20
+      CANDIDATE_SHA: 3fbf4ebc39bc8ffc767af4b5894ed1c80748e3a2
+    steps:
+      - name: Verify candidate branch and dispatch manual installers
+        run: |
+          actual=$(gh api "repos/$GH_REPO/git/ref/heads/$CANDIDATE_BRANCH" --jq '.object.sha')
+          test "$actual" = "$CANDIDATE_SHA"
+          gh workflow run release.yml --ref "$CANDIDATE_BRANCH" \
+            -f new_release_tag=v0.10.20 -f release_mode=manual
