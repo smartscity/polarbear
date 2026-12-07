@@ -30,7 +30,7 @@ The [Tauri updater documentation](https://v2.tauri.app/plugin/updater/) defines 
 
 ## Signing and first release
 
-The checked-in configuration has an empty public key. Such builds display an explicit unconfigured message and do not contact the update endpoint. Tag pushes and the default `manual` release mode build downloadable installers without enabling in-app updates. To publish a signed updater release, run **Release Polarbear** with an existing `release_tag` and select `release_mode: signed`. Signed updater releases must have these GitHub Actions settings:
+The checked-in configuration has an empty public key. Such builds display an explicit unconfigured message and do not contact the update endpoint. Tag pushes and the default `manual` release mode build downloadable installers without enabling in-app updates. To publish a signed updater release, run **Release Polarbear** with `new_release_tag` (or `release_tag` for an existing tag) and select `release_mode: signed`. Signed updater releases must have these GitHub Actions settings:
 
 | Setting | Location | Value |
 | --- | --- | --- |
@@ -44,7 +44,9 @@ The release workflow injects the public key and enables `bundle.createUpdaterArt
 
 In signed mode, the macOS universal `.app.tar.gz` serves both `darwin-aarch64` and `darwin-x86_64`. The Windows NSIS `.exe` serves `windows-x86_64`. Each artifact has a Tauri `.sig`. A manifest job requires both platform builds, uploads their signed packages, then uploads `latest.json` last. Incomplete, ambiguous or mixed-version artifact sets fail.
 
-Both modes stage a draft Release while building. After both platform builds succeed, the publish job verifies that the expected DMG and Windows installer are nonempty, then publishes the Release. Signed mode additionally requires a successful manifest job and a nonempty `latest.json`. Stable releases become latest; prereleases do not. Existing public releases cannot be overwritten. A manual dispatch from `main` can build an existing tag without moving that tag.
+Both modes stage a draft Release while building. After both platform builds succeed, the publish job verifies that the expected DMG and Windows installer are nonempty, then publishes the Release. Signed mode additionally requires a successful manifest job and a nonempty `latest.json`. Stable releases become latest; prereleases do not. Existing public releases cannot be overwritten. For a new version, dispatch **Release Polarbear** from `main` with `new_release_tag` set to the requested version. The workflow freezes the dispatch commit, applies the same stable or alpha caption policy as a tag push, and creates the tag only after all required checks pass and both installers are present in the draft. A failed gate leaves the new tag unused. The final job verifies that the tag points at the frozen commit before publishing.
+
+Use `release_tag` only to build or retry an existing tag. It preserves the original tagged commit. Leave both tag inputs blank for branch validation without publication.
 
 The endpoint is `https://github.com/smartscity/polarbear/releases/latest/download/latest.json`. Publish the completed stable release only after package acceptance. Drafts and prereleases do not enter this stable channel. Do not rebuild or replace artifacts of an already public release; publish a new version instead. Linux packages and a prerelease update channel are outside the current release matrix.
 

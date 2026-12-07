@@ -61,8 +61,13 @@ test("does not redirect native fullscreen recovery from Find to the editor", asy
   await expect(editor).toHaveText("Keep this draft.");
 });
 
-test("keeps rich content mounted when disabling diagnostics after selection recovery", async ({ page }) => {
+test("clears persisted diagnostics and preserves rich content during selection recovery", async ({ page }) => {
   await nativeFixture(page);
+  await page.addInitScript(() => {
+    for (const key of ["debug", "liveDebug", "liveDebugScroll", "liveDebugPanel"]) {
+      localStorage.setItem(`polarbear.${key}`, "1");
+    }
+  });
   await page.goto("/");
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -73,13 +78,10 @@ test("keeps rich content mounted when disabling diagnostics after selection reco
   const selection = await page.evaluate(() => window.getSelection()?.toString());
   await page.evaluate(() => window.dispatchEvent(new Event("polarbear-native-fullscreen-restored")));
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(selection);
-  for (let cycle = 0; cycle < 2; cycle += 1) {
-    await page.getByRole("button", { name: "Debug", exact: true }).click();
-    await expect(page.locator(".typora-live-debug-panel")).toBeVisible();
-    await page.getByRole("button", { name: "Debug", exact: true }).click();
-    await expect(page.locator(".typora-live-debug-panel")).toHaveCount(0);
-    await expect(page.locator("[data-polarbear-debug-overlay='true']")).toHaveCount(0);
-    await expect(editor).toContainText("Final sentinel.");
-  }
+  await expect(page.getByRole("button", { name: "Debug", exact: true })).toHaveCount(0);
+  await expect(page.locator(".typora-live-debug-panel")).toHaveCount(0);
+  await expect(page.locator("[data-polarbear-debug-overlay='true']")).toHaveCount(0);
+  await expect(editor).toContainText("Final sentinel.");
+  await expect(editor.getByRole("table")).toBeVisible();
   expect(errors).toEqual([]);
 });
