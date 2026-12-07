@@ -58,7 +58,11 @@ test("release workflow retains the app and verifies the mounted DMG before uploa
   assert.match(workflow, /hdiutil attach .* -readonly -nobrowse/);
   assert.ok(workflow.indexOf("Verify caption engine inside DMG") < workflow.indexOf("Upload DMG build artifact"));
   assert.match(workflow, /name: Upload DMG to GitHub Release\s+if: env\.RELEASE_TAG != ''/);
-  assert.match(workflow, /branches:\s+- main/);
+  const triggers = workflow.split(/^on:\s*$/m)[1].split(/^concurrency:/m)[0];
+  assert.match(triggers, /workflow_dispatch:[\s\S]*new_release_tag:/);
+  assert.match(triggers, /push:\s+tags:\s+- ["']v\*["']/);
+  assert.doesNotMatch(triggers, /branches:/);
+  assert.ok(workflow.indexOf("Verify downloadable assets before publishing") < workflow.indexOf("Verify or create the release tag"));
   assert.match(workflow, /caption_gate:\s+name: Native caption gate\s+needs: candidate\s+uses: \.\/\.github\/workflows\/caption\.yml/);
   assert.match(workflow, /build_macos:\s+name: Build macOS DMG\s+needs: \[candidate, quality, caption_gate, caption_soak\]/);
   assert.match(workflow, /caption_soak:[\s\S]*uses: \.\/\.github\/workflows\/caption-qualification\.yml[\s\S]*production_only: true/);
