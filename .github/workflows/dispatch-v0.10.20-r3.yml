@@ -1,0 +1,33 @@
+name: Dispatch patched Polarbear release candidate
+on:
+  push:
+    branches: [codex/dispatch-v0.10.20-r3]
+    paths: [.github/workflows/dispatch-v0.10.20-r3.yml]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    if: github.repository == 'smartscity/polarbear'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      CANDIDATE_BRANCH: codex/release-v0.10.20-r3
+      CANDIDATE_SHA: 0940d4a07c4290d80d6c4155b8caef08b0660e9b
+      SUPERSEDED_SHA: e44c3d85618ab8fc2e7792948da2de8e2e0daef8
+    steps:
+      - name: Verify candidate, retire superseded runs and dispatch
+        run: |
+          actual=$(gh api "repos/$GH_REPO/git/ref/heads/$CANDIDATE_BRANCH" --jq '.object.sha')
+          test "$actual" = "$CANDIDATE_SHA"
+          for run in 47829603268; do
+            source=$(gh run view "$run" --json headSha --jq '.headSha')
+            status=$(gh run view "$run" --json status --jq '.status')
+            if [[ "$source" == "$SUPERSEDED_SHA" && "$status" != completed ]]; then
+              gh run cancel "$run" || gh run view "$run" --json status,conclusion
+            fi
+          done
+          gh workflow run release.yml --ref "$CANDIDATE_BRANCH" \
+            -f new_release_tag=v0.10.20 -f release_mode=manual
