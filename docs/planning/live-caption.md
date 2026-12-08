@@ -329,8 +329,11 @@ packaging while caption optimization continues.
   threshold and optimization target. Candidate reports have a different policy ID.
 - Keep earlier measurements under their original policy. Run production replay
   again to measure the current release candidate under the updated policy.
-- Release notes must call this a temporary latency allowance, not a completed
-  latency fix. Native ARM/Intel CI and actual bundle/DMG checks still gate artifacts.
+- Release notes record the temporary latency allowance. Native ARM and Intel CI
+  and packaged-app checks remain required for a tagged release.
+- Signed DMG validation on a branch runs the packaging and mounted-app checks on
+  an Intel macOS runner. It can upload a validation artifact before native release
+  qualification and cannot create a tag or a release.
 
 ### 0.8 Diagnostic alpha packaging exception
 

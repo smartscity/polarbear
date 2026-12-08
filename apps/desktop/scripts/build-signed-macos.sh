@@ -5,10 +5,9 @@ set -euo pipefail
 : "${GITHUB_ENV:?GITHUB_ENV is required}"
 : "${APPLE_CERTIFICATE:?Developer ID Application certificate is required}"
 : "${APPLE_CERTIFICATE_PASSWORD:?Certificate export password is required}"
-: "${APPLE_API_KEY:?Apple API Key ID is required}"
-: "${APPLE_API_ISSUER:?Apple API Issuer ID is required}"
-: "${APPLE_API_PRIVATE_KEY:?Apple API private key is required}"
 [[ "${APPLE_TEAM_ID:-}" =~ ^[A-Z0-9]{10}$ ]] || { echo 'Invalid Apple Team ID.' >&2; exit 1; }
+
+updater_artifacts=$(node -p 'Boolean(require("./apps/desktop/src-tauri/tauri.conf.json").bundle.createUpdaterArtifacts)')
 
 # Limit private files and temporary signing identities to this build step.
 build_umask=$(umask)
@@ -37,8 +36,16 @@ while IFS= read -r entry; do
 done <<< "$search_list"
 
 printf '%s' "$APPLE_CERTIFICATE" | openssl base64 -d -A -out "$private_dir/identity.p12"
-export APPLE_API_KEY_PATH="$private_dir/notary.p8"
-printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+if [[ "$updater_artifacts" == true ]]; then
+  : "${APPLE_API_KEY:?Apple API Key ID is required for updater artifacts}"
+  : "${APPLE_API_ISSUER:?Apple API Issuer ID is required for updater artifacts}"
+  : "${APPLE_API_PRIVATE_KEY:?Apple API private key is required for updater artifacts}"
+  export APPLE_API_KEY_PATH="$private_dir/notary.p8"
+  printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+else
+  # The DMG is the distribution container for manual installs.
+  unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH APPLE_ID APPLE_PASSWORD
+fi
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 7200 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
@@ -61,7 +68,7 @@ export APPLE_SIGNING_IDENTITY="$identity"
 export TAURI_ENV_TARGET_TRIPLE=universal-apple-darwin
 umask "$build_umask"
 
-# Tauri signs and notarizes the app before creating the disk image and updater archive.
+# Tauri notarizes the app before creating a signed updater archive when enabled.
 (cd apps/desktop && npx tauri build --target universal-apple-darwin --bundles app,dmg)
 node apps/desktop/scripts/macos-release-artifacts.mjs --target universal-apple-darwin --github-env > "$private_dir/artifacts.json"
 app=$(node -p 'require(process.argv[1]).APP_BUNDLE' "$private_dir/artifacts.json")
@@ -75,17 +82,6 @@ for artifact in "$app" "$assets/polarbear-caption-engine" "$dmg"; do
   grep -Fxq "Authority=$APPLE_SIGNING_IDENTITY" <<< "$signature"
 done
 codesign --verify --deep --strict "$app"
-xcrun stapler validate "$app"
-
-# The app ticket does not staple the outer DMG. Submit and staple the distributed file.
-xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" \
-  --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
-  --wait --timeout 30m --output-format json > "$private_dir/notary-result.json"
-node -e '
-  const { id, status } = require(process.argv[1]);
-  console.log(`DMG notarization ${id ?? "(no submission ID)"}: ${status}`);
-  if (status !== "Accepted") process.exit(1);
-' "$private_dir/notary-result.json"
-xcrun stapler staple "$dmg"
-xcrun stapler validate "$dmg"
-codesign --verify --strict "$dmg"
+if [[ "$updater_artifacts" == true ]]; then
+  xcrun stapler validate "$app"
+fi

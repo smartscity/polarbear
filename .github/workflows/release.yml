@@ -12,10 +12,14 @@ on:
         required: false
         type: string
       sign_macos_validation:
-        description: "Sign and notarize the macOS artifact in a branch-only validation run"
+        description: "Validate macOS packaging, signing, and notarization without release qualification"
         required: false
         type: boolean
         default: false
+      validation_version:
+        description: "Optional app version for branch-only signed DMG validation (for example 0.10.20)"
+        required: false
+        type: string
       release_mode:
         description: "Manual installers, or installers with signed in-app updates"
         required: true
@@ -43,7 +47,9 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       tag: ${{ steps.commit.outputs.tag }}
       create_tag: ${{ steps.commit.outputs.create_tag }}
-      signed_updates: ${{ inputs.release_mode == 'signed' }}
+      validation_version: ${{ steps.commit.outputs.validation_version }}
+      package_validation: ${{ steps.commit.outputs.tag == '' && inputs.sign_macos_validation == true }}
+      signed_updates: ${{ steps.commit.outputs.tag != '' && inputs.release_mode == 'signed' }}
       sign_macos: ${{ steps.commit.outputs.tag != '' || inputs.sign_macos_validation == true }}
     steps:
       - uses: actions/checkout@v7
@@ -54,6 +60,8 @@ jobs:
         env:
           EXISTING_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
           NEW_TAG: ${{ inputs.new_release_tag }}
+          VALIDATION_VERSION: ${{ inputs.validation_version }}
+          SIGN_MACOS_VALIDATION: ${{ inputs.sign_macos_validation == true }}
         run: |
           if [[ -n "$EXISTING_TAG" && -n "$NEW_TAG" ]]; then
             echo 'Choose either an existing release tag or a new release tag.' >&2
@@ -63,6 +71,12 @@ jobs:
           if [[ -n "$TAG" && ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo 'Invalid release tag.' >&2
             exit 1
+          fi
+          if [[ -n "$VALIDATION_VERSION" ]]; then
+            if [[ -n "$TAG" || "$SIGN_MACOS_VALIDATION" != true || ! "$VALIDATION_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo 'Choose a valid validation version only for a branch-only signed DMG run.' >&2
+              exit 1
+            fi
           fi
           CREATE_TAG=false
           if [[ -n "$NEW_TAG" ]]; then
@@ -77,6 +91,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "create_tag=$CREATE_TAG" >> "$GITHUB_OUTPUT"
+          echo "validation_version=$VALIDATION_VERSION" >> "$GITHUB_OUTPUT"
       - name: Check Apple signing and notarization settings
         if: steps.commit.outputs.tag != '' || inputs.sign_macos_validation == true
         env:
@@ -117,6 +132,7 @@ jobs:
   quality:
     name: Candidate quality
     needs: candidate
+    if: needs.candidate.outputs.package_validation != 'true'
     uses: ./.github/workflows/quality.yml
     with:
       ref: ${{ needs.candidate.outputs.sha }}
@@ -124,6 +140,7 @@ jobs:
   caption_gate:
     name: Native caption gate
     needs: candidate
+    if: needs.candidate.outputs.package_validation != 'true'
     uses: ./.github/workflows/caption.yml
     with:
       ref: ${{ needs.candidate.outputs.sha }}
@@ -131,6 +148,7 @@ jobs:
   caption_soak:
     name: Production caption first-text validation
     needs: [candidate, caption_gate]
+    if: needs.candidate.outputs.package_validation != 'true'
     uses: ./.github/workflows/caption-qualification.yml
     with:
       ref: ${{ needs.candidate.outputs.sha }}
@@ -140,7 +158,12 @@ jobs:
   build_macos:
     name: Build macOS DMG
     needs: [candidate, quality, caption_gate, caption_soak]
-    runs-on: macos-26
+    if: >-
+      ${{ !cancelled() && needs.candidate.result == 'success' &&
+          (needs.candidate.outputs.package_validation == 'true' ||
+           (needs.quality.result == 'success' && needs.caption_gate.result == 'success' &&
+            needs.caption_soak.result == 'success')) }}
+    runs-on: macos-26-intel
     outputs:
       app_version: ${{ steps.release_metadata.outputs.app_version }}
       release_tag: ${{ steps.release_metadata.outputs.release_tag }}
@@ -200,8 +223,10 @@ jobs:
         id: release_metadata
         env:
           TAG: ${{ needs.candidate.outputs.tag }}
+          VALIDATION_VERSION: ${{ needs.candidate.outputs.validation_version }}
         run: |
           VERSION=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          if [[ -n "$VALIDATION_VERSION" ]]; then VERSION="$VALIDATION_VERSION"; fi
           if [[ -n "$TAG" ]]; then VERSION="${TAG#v}"; fi
 
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -273,7 +298,7 @@ jobs:
           fs.writeFileSync(path, JSON.stringify(config, null, 2) + '\n');
           NODE
 
-      - name: Build signed and notarized macOS DMG
+      - name: Build signed macOS DMG
         if: needs.candidate.outputs.sign_macos == 'true'
         env:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
@@ -285,6 +310,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bash apps/desktop/scripts/build-signed-macos.sh
+
+      - name: Notarize signed macOS DMG
+        if: needs.candidate.outputs.sign_macos == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: bash apps/desktop/scripts/notarize-macos-dmg.sh "$DMG_SOURCE"
 
       - name: Build macOS DMG for unsigned branch validation
         if: needs.candidate.outputs.sign_macos != 'true'
@@ -321,6 +355,7 @@ jobs:
       - name: Verify caption engine inside DMG
         env:
           SIGNED_MACOS: ${{ needs.candidate.outputs.sign_macos }}
+          SIGNED_UPDATES: ${{ needs.candidate.outputs.signed_updates }}
         run: |
           set -o pipefail
           MOUNT=$(mktemp -d)
@@ -329,7 +364,10 @@ jobs:
           PRODUCT=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').productName")
           if [[ "$SIGNED_MACOS" == true ]]; then
             codesign --verify --deep --strict "$MOUNT/$PRODUCT.app"
-            xcrun stapler validate "$MOUNT/$PRODUCT.app"
+            xcrun stapler validate "$DMG_SOURCE"
+            if [[ "$SIGNED_UPDATES" == true ]]; then
+              xcrun stapler validate "$MOUNT/$PRODUCT.app"
+            fi
           fi
           ASSETS="$MOUNT/$PRODUCT.app/Contents/Resources/resources/caption"
           lipo "$ASSETS/polarbear-caption-engine" -verify_arch arm64 x86_64
