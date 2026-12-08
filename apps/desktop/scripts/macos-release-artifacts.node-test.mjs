@@ -105,6 +105,8 @@ test("branch signing validation uses Intel without removing release test depende
     assert.ok(build.includes(`needs.${required}.result == 'success'`));
   }
   assert.match(build, /runs-on: macos-26-intel/);
+  assert.match(build, /name: Native correctness and lint gate\s+if: needs\.candidate\.outputs\.package_validation != 'true'/);
+  assert.match(workflow, /inputs\.new_release_tag \|\| inputs\.release_tag \|\| \(inputs\.sign_macos_validation && format\('dmg-\{0\}', github\.ref_name\)\)/);
 });
 
 const notarize = promisify(execFile);

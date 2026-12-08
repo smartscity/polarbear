@@ -33,7 +33,7 @@ on:
       - "v*"
 
 concurrency:
-  group: release-polarbear-${{ inputs.new_release_tag || inputs.release_tag || github.ref_name }}
+  group: release-polarbear-${{ inputs.new_release_tag || inputs.release_tag || (inputs.sign_macos_validation && format('dmg-{0}', github.ref_name)) || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
@@ -209,9 +209,11 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Build assets embedded by custom-protocol
+        if: needs.candidate.outputs.package_validation != 'true'
         run: npm --workspace apps/desktop run build
 
       - name: Native correctness and lint gate
+        if: needs.candidate.outputs.package_validation != 'true'
         run: |
           cargo clippy --all-targets --all-features -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --no-fail-fast
