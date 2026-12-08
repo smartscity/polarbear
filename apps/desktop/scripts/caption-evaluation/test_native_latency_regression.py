@@ -28,14 +28,14 @@ class NativeLatencyRegressionTests(unittest.TestCase):
 
     def test_temporary_release_limit_does_not_waive_other_gates(self):
         result = {"audioSeconds": SECONDS, "finals": 1,
-                  "firstFromVadStartP95Seconds": 5, "finalAfterVadEndP95Seconds": 4.4,
+                  "firstFromVadStartP95Seconds": 10, "finalAfterVadEndP95Seconds": 4.4,
                   "sampledPeakProcessTreeRssBytes": 2 * 1024**3}
         self.assertTrue(all(acceptance(result).values()))
         self.assertNotIn("memoryGrowth", acceptance(result))
         for field, value, check in (
             ("audioSeconds", SECONDS - 1, "completeRegression"),
             ("finals", 0, "textProduced"),
-            ("firstFromVadStartP95Seconds", 5.01, "firstText"),
+            ("firstFromVadStartP95Seconds", 10.01, "firstText"),
             ("finalAfterVadEndP95Seconds", 4.41, "finalText"),
             ("sampledPeakProcessTreeRssBytes", 2 * 1024**3 + 1, "memoryPeak"),
             ("firstFromVadStartP95Seconds", None, "firstText"),
@@ -54,7 +54,7 @@ class NativeLatencyRegressionTests(unittest.TestCase):
 
     def test_cli_records_failed_measurements_and_only_waives_alpha_first_text(self):
         measured = {"audioSeconds": SECONDS, "finals": 10,
-                    "firstFromVadStartP95Seconds": 6.2, "finalAfterVadEndP95Seconds": 2,
+                    "firstFromVadStartP95Seconds": 10.2, "finalAfterVadEndP95Seconds": 2,
                     "sampledPeakProcessTreeRssBytes": 200_000_000}
         for tag, result, allowed in (
             ("v0.10.10-alpha.2", measured, True),

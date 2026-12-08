@@ -4,9 +4,9 @@ import math
 import re
 
 OPTIMIZATION_FIRST_TEXT_SECONDS = 3.0
-RELEASE_FIRST_TEXT_SECONDS = 5.0
+RELEASE_FIRST_TEXT_SECONDS = 10.0
 FINAL_TEXT_SECONDS = 4.4
-RELEASE_POLICY = "production-first-text-5s-2026-10-20"
+RELEASE_POLICY = "production-first-text-10s-2026-12-08"
 CANDIDATE_POLICY = "candidate-first-text-3s-v1"
 ALPHA_POLICY = "alpha-first-text-advisory-2026-10-24"
 

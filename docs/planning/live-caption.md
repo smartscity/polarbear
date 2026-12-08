@@ -313,31 +313,30 @@ than silently superseding an approved behavior or describing current code.
 
 ### 0.7 Temporary production first-text release exception
 
-On 2026-10-20 the user explicitly authorized relaxing the first-text release gate
-to five seconds to obtain a DMG while optimization continues. The authorization
-also narrows this iteration to caption latency and packaging; do not expand it
-into additional session/UI/model redesign.
+The temporary five-second production first-text release limit was authorized on
+2026-10-20. On 2026-12-08 the user extended the limit to ten seconds to unblock DMG
+packaging while caption optimization continues.
 
 - Production first nonempty text P95, measured from the existing VAD start:
-  **at most 5.0 seconds**. The optimization target remains **3.0 seconds**.
+  **at most 10.0 seconds**. The optimization target remains **3.0 seconds**.
 - Final text P95 remains at most 4.4 seconds after VAD end. Complete audio delivery,
   zero overflow/timeouts, memory limits and packaged-helper checks are unchanged.
 - No new recognizer/model is selected. Streaming candidate acceptance retains its
   three-second limit and existing accuracy gates; the release exception cannot
   qualify a rejected candidate.
 - Local and CI production scripts import `native_latency_policy.py`. Every new
-  report records policy ID `production-first-text-5s-2026-10-20` and both the release
+  report records policy ID `production-first-text-10s-2026-12-08` and both the release
   threshold and optimization target. Candidate reports have a different policy ID.
-- Earlier three-second failures remain failures. Execute a fresh bounded local
-  production replay after the policy change; do not relabel historical reports.
+- Keep earlier measurements under their original policy. Run production replay
+  again to measure the current release candidate under the updated policy.
 - Release notes must call this a temporary latency allowance, not a completed
   latency fix. Native ARM/Intel CI and actual bundle/DMG checks still gate artifacts.
 
 ### 0.8 Diagnostic alpha packaging exception
 
-On 2026-10-24 the user explicitly authorized **only alpha previews** to package
-when measured first-text P95 exceeds five seconds. The purpose is to obtain a
-DMG with opt-in recording for real-user diagnosis. This is not a latency fix.
+On 2026-10-24 the user authorized **only alpha previews** to package even when
+measured first-text P95 exceeds the production limit. This allows distributing a
+DMG with opt-in recording for real-user diagnosis.
 
 - Only an explicit `vMAJOR.MINOR.PATCH-alpha.N` release tag enables the exception.
   Stable, beta, RC, ordinary branch runs and candidate qualification remain strict.

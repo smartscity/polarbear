@@ -116,7 +116,8 @@ def main():
             if not report["releaseDecision"]["allowed"]:
                 raise RuntimeError(f"First-text regression failed: {report['checks']}")
             if report["releaseDecision"]["advisoryChecks"]:
-                print("::warning::Alpha preview only: first-text P95 exceeded 5 seconds. "
+                threshold = report["latencyPolicy"]["firstTextP95Seconds"]
+                print(f"::warning::Alpha preview only: first-text P95 exceeded {threshold:g} seconds. "
                       "Measurement remains FAIL; packaging is allowed for diagnostic recording. "
                       "This is not a latency or accuracy qualification.", flush=True)
     finally:

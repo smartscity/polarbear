@@ -134,16 +134,16 @@ print(json.dumps({'type':'stopped'}),flush=True)
         self.assertFalse(checks["firstText"])
         self.assertFalse(checks["memoryPeak"])
 
-    def test_release_profile_requires_complete_fifteen_minutes_and_original_limits(self):
+    def test_release_profile_requires_complete_fifteen_minutes_and_checks_limits(self):
         self.assertEqual(RELEASE_REPLAY_SECONDS, 900)
-        result = {"audioSeconds": 900, "finals": 1, "firstFromVadStartP95Seconds": 5,
+        result = {"audioSeconds": 900, "finals": 1, "firstFromVadStartP95Seconds": 10,
                   "finalAfterVadEndP95Seconds": 4.4, "sampledPeakProcessTreeRssBytes": 2 * 1024**3,
                   "warmedMedianRssGrowthBytes": 100 * 1024**2}
         self.assertTrue(all(acceptance(result).values()))
         for seconds in (600, 899, 3600):
             self.assertFalse(acceptance({**result, "audioSeconds": seconds})["completeReleaseDuration"])
         for field, value, check in (
-            ("firstFromVadStartP95Seconds", 5.01, "firstText"),
+            ("firstFromVadStartP95Seconds", 10.01, "firstText"),
             ("finalAfterVadEndP95Seconds", 4.41, "finalText"),
             ("sampledPeakProcessTreeRssBytes", 2 * 1024**3 + 1, "memoryPeak"),
             ("warmedMedianRssGrowthBytes", 100 * 1024**2 + 1, "memoryGrowth"),
