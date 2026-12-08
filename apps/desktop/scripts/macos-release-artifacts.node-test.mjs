@@ -118,7 +118,7 @@ test("native runner delays allow DMG artifacts and prevent public release", asyn
 const notarize = promisify(execFile);
 const mockSubmission = "aabbccdd-0123-4000-8000-112233445566";
 
-async function notaryFixture(t, { submitError = "", waitError = "", status = "Accepted" } = {}) {
+async function notaryFixture(t, { submitError = "", checks = ["Accepted"] } = {}) {
   const f = await fixture(t, "universal-apple-darwin");
   const bin = join(f.options.targetDirectory, "bin");
   const calls = join(f.options.targetDirectory, "notary-calls");
@@ -136,13 +136,23 @@ const calls = process.env.NOTARY_CALLS;
 const previous = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8") : "";
 const detail = action === "submit" ? args.find(arg => arg.endsWith("s3-acceleration")) : first;
 fs.appendFileSync(calls, JSON.stringify([tool, action, detail]) + "\\n");
-if (tool === "notarytool") {
-  const error = action === "submit" ? process.env.SUBMIT_ERROR : process.env.WAIT_ERROR;
-  if (error && !previous.includes(JSON.stringify([tool, action]).slice(0, -1))) {
+if (tool === "notarytool" && action === "submit") {
+  const error = process.env.SUBMIT_ERROR;
+  if (error && !previous.includes('["notarytool","submit",')) {
     process.stderr.write(error);
     process.exit(1);
   }
-  console.log(JSON.stringify(action === "submit" ? { id: "${mockSubmission}" } : { status: process.env.NOTARY_STATUS }));
+  console.log(JSON.stringify({ id: "${mockSubmission}" }));
+} else if (tool === "notarytool") {
+  const checkNumber = previous.split("\\n").filter(line =>
+    line.startsWith('["notarytool","wait",') || line.startsWith('["notarytool","info",')).length;
+  const checks = JSON.parse(process.env.NOTARY_CHECKS);
+  const check = checks[Math.min(checkNumber, checks.length - 1)];
+  if (check.error) {
+    process.stderr.write(check.error);
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ status: check }));
 }
 `, { mode: 0o700 });
   const script = fileURLToPath(new URL("./notarize-macos-dmg.sh", import.meta.url));
@@ -157,8 +167,7 @@ if (tool === "notarytool") {
       APPLE_API_PRIVATE_KEY: "fixture",
       NOTARY_CALLS: calls,
       SUBMIT_ERROR: submitError,
-      WAIT_ERROR: waitError,
-      NOTARY_STATUS: status,
+      NOTARY_CHECKS: JSON.stringify(checks),
     },
   });
   const history = async () => (await readFile(calls, "utf8")).trim().split("\n").map(line => JSON.parse(line));
@@ -168,28 +177,56 @@ if (tool === "notarytool") {
 test("notarization retries a failed transfer on the regional endpoint and keeps the accepted submission ID", { skip: process.platform === "win32" }, async t => {
   const f = await notaryFixture(t, {
     submitError: "abortedUpload(completedParts: [], error: HTTPClientError.deadlineExceeded)",
-    waitError: "Error: connection reset",
+    checks: [
+      { error: "Timeout of 900 second(s) was reached before processing completed." },
+      "In Progress",
+      { error: "Unexpected connection error" },
+      { error: "HTTP 500" },
+      "Accepted",
+    ],
   });
   const result = await f.run();
+  assert.match(result.stdout, /check 1\/6: In Progress/);
+  assert.match(result.stdout, /check 2\/6: Unknown/);
   assert.match(result.stdout, /notarization .+: Accepted/);
   const calls = await f.history();
-  assert.deepEqual(calls.slice(0, 4), [
+  assert.deepEqual(calls.slice(0, 7), [
     ["notarytool", "submit", "--s3-acceleration"],
     ["notarytool", "submit", "--no-s3-acceleration"],
     ["notarytool", "wait", mockSubmission],
+    ["notarytool", "info", mockSubmission],
+    ["notarytool", "wait", mockSubmission],
+    ["notarytool", "info", mockSubmission],
     ["notarytool", "wait", mockSubmission],
   ]);
-  assert.deepEqual(calls.slice(4).map(([, action]) => action), ["staple", "validate"]);
+  assert.deepEqual(calls.slice(7).map(([, action]) => action), ["staple", "validate"]);
 });
 
 test("notarization stops on authentication errors and never staples an invalid submission", { skip: process.platform === "win32" }, async t => {
   const auth = await notaryFixture(t, { submitError: "Error: HTTP 401" });
   await assert.rejects(auth.run(), /did not accept the DMG upload/);
   assert.deepEqual(await auth.history(), [["notarytool", "submit", "--s3-acceleration"]]);
-  const invalid = await notaryFixture(t, { status: "Invalid" });
+  const rejectedQuery = await notaryFixture(t, { checks: [{ error: "HTTP 403" }] });
+  await assert.rejects(rejectedQuery.run(), /Apple denied access/);
+  assert.deepEqual(await rejectedQuery.history(), [
+    ["notarytool", "submit", "--s3-acceleration"],
+    ["notarytool", "wait", mockSubmission],
+    ["notarytool", "info", mockSubmission],
+  ]);
+  const invalid = await notaryFixture(t, { checks: ["Invalid"] });
   await assert.rejects(invalid.run());
   assert.deepEqual(await invalid.history(), [
     ["notarytool", "submit", "--s3-acceleration"],
     ["notarytool", "wait", mockSubmission],
+  ]);
+});
+
+test("notarization leaves an unresolved submission pending after bounded checks", { skip: process.platform === "win32" }, async t => {
+  const pending = await notaryFixture(t, { checks: ["In Progress"] });
+  await assert.rejects(pending.run(), /after six checks \(last status: In Progress\)/);
+  const calls = await pending.history();
+  assert.deepEqual(calls, [
+    ["notarytool", "submit", "--s3-acceleration"],
+    ...Array.from({ length: 6 }, () => ["notarytool", "wait", mockSubmission]),
   ]);
 });

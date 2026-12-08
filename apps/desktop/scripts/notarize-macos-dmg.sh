@@ -23,7 +23,7 @@ response="$private_dir/response.json"
 errors="$private_dir/notary.stderr"
 
 transport_failed() {
-  grep -Eiq 'deadline ?exceeded|timeout|timed? out|temporarily unavailable|connection (closed|reset|lost)|HTTP[^0-9]*(429|502|503|504)' "$errors"
+  grep -Eiq 'deadline ?exceeded|timeout|timed? out|temporarily unavailable|connection (closed|reset|lost)|HTTP[^0-9]*(429|500|502|503|504)' "$errors"
 }
 
 endpoint=--s3-acceleration
@@ -54,24 +54,45 @@ submission=$(node -e '
 ' "$response")
 printf 'Apple DMG notarization submission: %s\n' "$submission"
 
-for attempt in 1 2; do
-  if xcrun notarytool wait "$submission" "${credentials[@]}" --timeout 25m --output-format json \
+status=Unknown
+for attempt in 1 2 3 4 5 6; do
+  if xcrun notarytool wait "$submission" "${credentials[@]}" --timeout 15m --output-format json \
+      > "$response" 2> "$errors" ||
+    xcrun notarytool info "$submission" "${credentials[@]}" --output-format json \
       > "$response" 2> "$errors"; then
-    break
-  fi
-  if [[ "$attempt" == 2 ]] || ! transport_failed; then
-    printf 'Could not obtain a notarization result for Apple submission %s.\n' "$submission" >&2
+    status=$(node -e '
+      const recognized = ["Accepted", "Invalid", "Rejected", "In Progress"];
+      try {
+        const { status } = require(process.argv[1]);
+        process.stdout.write(recognized.includes(status) ? status : "Unknown");
+      } catch {
+        process.stdout.write("Unknown");
+      }
+    ' "$response")
+    case "$status" in
+      Accepted) break ;;
+      Invalid|Rejected)
+        printf 'DMG notarization %s: %s\n' "$submission" "$status" >&2
+        exit 1
+        ;;
+    esac
+  elif grep -Eiq 'HTTP[^0-9]*(401|403)|invalid (authentication )?credentials' "$errors"; then
+    printf 'Apple denied access to notarization submission %s. Check the notarization credentials.\n' "$submission" >&2
     exit 1
+  else
+    status=Unknown
   fi
-  echo '::warning::Apple notarization status check failed. Retrying the same submission.'
-  sleep 10
+  printf 'Apple DMG notarization submission %s, check %s/6: %s\n' "$submission" "$attempt" "$status"
+  if [[ "$attempt" != 6 ]]; then
+    sleep "$((attempt * 15))"
+  fi
 done
 
-node -e '
-  const { status } = require(process.argv[1]);
-  console.log(`DMG notarization ${process.argv[2]}: ${status ?? "Unknown"}`);
-  if (status !== "Accepted") process.exit(1);
-' "$response" "$submission"
+if [[ "$status" != Accepted ]]; then
+  printf 'No final notarization result for Apple submission %s after six checks (last status: %s).\n' "$submission" "$status" >&2
+  exit 1
+fi
+printf 'DMG notarization %s: %s\n' "$submission" "$status"
 xcrun stapler staple "$dmg"
 xcrun stapler validate "$dmg"
 codesign --verify --strict "$dmg"
