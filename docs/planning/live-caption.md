@@ -331,6 +331,11 @@ packaging while caption optimization continues.
   again to measure the current release candidate under the updated policy.
 - Release notes record the temporary latency allowance. Native ARM and Intel CI
   and packaged-app checks remain required for a tagged release.
+- Tagged runs build the DMG alongside quality and native qualification checks
+  after freezing the candidate commit. A verified installer can be stored in
+  Actions or a release draft while other checks are pending. The release becomes
+  public only after quality, native qualification and installer verification
+  succeed.
 - Signed DMG validation on a branch runs the packaging and mounted-app checks on
   an Intel macOS runner. It can upload a validation artifact before native release
   qualification and cannot create a tag or a release.

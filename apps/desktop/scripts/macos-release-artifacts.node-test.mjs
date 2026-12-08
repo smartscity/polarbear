@@ -72,7 +72,6 @@ test("release workflow retains the app and verifies the mounted DMG before uploa
   assert.doesNotMatch(triggers, /branches:/);
   assert.ok(workflow.indexOf("Verify downloadable assets before publishing") < workflow.indexOf("Verify or create the release tag"));
   assert.match(workflow, /caption_gate:\s+name: Native caption gate\s+needs: candidate\s+if: needs\.candidate\.outputs\.package_validation != 'true'\s+uses: \.\/\.github\/workflows\/caption\.yml/);
-  assert.match(workflow, /build_macos:\s+name: Build macOS DMG\s+needs: \[candidate, quality, caption_gate, caption_soak\]/);
   assert.match(workflow, /caption_soak:[\s\S]*uses: \.\/\.github\/workflows\/caption-qualification\.yml[\s\S]*production_only: true/);
   const gate = await readFile(new URL("../../../.github/workflows/caption.yml", import.meta.url), "utf8");
   assert.match(gate, /runner: \[macos-26, macos-15-intel\]/);
@@ -95,18 +94,25 @@ test("release verification, package builds and updater publication use the froze
   assert.match(jobs.get("build_windows"), /needs: \[candidate, quality, build_macos\]/);
 });
 
-test("branch signing validation uses Intel without removing release test dependencies", async () => {
+test("branch signing validation uses Intel and skips redundant native checks", async () => {
   const workflow = await readFile(new URL("../../../.github/workflows/release.yml", import.meta.url), "utf8");
   assert.match(workflow, /package_validation: \$\{\{ steps\.commit\.outputs\.tag == '' && inputs\.sign_macos_validation == true \}\}/);
   const build = workflow.split("\n  build_macos:\n")[1].split("\n  build_windows:\n")[0];
-  assert.match(build, /!cancelled\(\) && needs\.candidate\.result == 'success'/);
-  assert.match(build, /needs\.candidate\.outputs\.package_validation == 'true' \|\|/);
-  for (const required of ["quality", "caption_gate", "caption_soak"]) {
-    assert.ok(build.includes(`needs.${required}.result == 'success'`));
-  }
   assert.match(build, /runs-on: macos-26-intel/);
   assert.match(build, /name: Native correctness and lint gate\s+if: needs\.candidate\.outputs\.package_validation != 'true'/);
   assert.match(workflow, /inputs\.new_release_tag \|\| inputs\.release_tag \|\| \(inputs\.sign_macos_validation && format\('dmg-\{0\}', github\.ref_name\)\)/);
+});
+
+test("native runner delays allow DMG artifacts and prevent public release", async () => {
+  const workflow = await readFile(new URL("../../../.github/workflows/release.yml", import.meta.url), "utf8");
+  const build = workflow.split("\n  build_macos:\n")[1].split("\n  build_windows:\n")[0];
+  assert.match(build, /needs: candidate\n/);
+  assert.doesNotMatch(build, /needs\.(quality|caption_gate|caption_soak)/);
+  const publish = workflow.split("\n  publish_release:\n")[1];
+  assert.match(publish, /needs: \[candidate, quality, caption_gate, caption_soak, build_macos, build_windows, update_manifest\]/);
+  for (const required of ["quality", "caption_gate", "caption_soak", "build_macos", "build_windows"]) {
+    assert.ok(publish.includes(`needs.${required}.result == 'success'`));
+  }
 });
 
 const notarize = promisify(execFile);

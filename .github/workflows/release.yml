@@ -157,12 +157,7 @@ jobs:
 
   build_macos:
     name: Build macOS DMG
-    needs: [candidate, quality, caption_gate, caption_soak]
-    if: >-
-      ${{ !cancelled() && needs.candidate.result == 'success' &&
-          (needs.candidate.outputs.package_validation == 'true' ||
-           (needs.quality.result == 'success' && needs.caption_gate.result == 'success' &&
-            needs.caption_soak.result == 'success')) }}
+    needs: candidate
     runs-on: macos-26-intel
     outputs:
       app_version: ${{ steps.release_metadata.outputs.app_version }}
@@ -615,9 +610,10 @@ jobs:
 
   publish_release:
     name: Publish verified installers
-    needs: [candidate, build_macos, build_windows, update_manifest]
+    needs: [candidate, quality, caption_gate, caption_soak, build_macos, build_windows, update_manifest]
     if: >-
-      ${{ !cancelled() && needs.build_macos.result == 'success' &&
+      ${{ !cancelled() && needs.quality.result == 'success' && needs.caption_gate.result == 'success' &&
+          needs.caption_soak.result == 'success' && needs.build_macos.result == 'success' &&
           needs.build_windows.result == 'success' &&
           (needs.candidate.outputs.signed_updates != 'true' || needs.update_manifest.result == 'success') }}
     runs-on: ubuntu-latest
