@@ -11,6 +11,11 @@ on:
         description: "New tag to create after validation and both installers are ready (for example v0.10.20)"
         required: false
         type: string
+      sign_macos_validation:
+        description: "Sign and notarize the macOS artifact in a branch-only validation run"
+        required: false
+        type: boolean
+        default: false
       release_mode:
         description: "Manual installers, or installers with signed in-app updates"
         required: true
@@ -39,6 +44,7 @@ jobs:
       tag: ${{ steps.commit.outputs.tag }}
       create_tag: ${{ steps.commit.outputs.create_tag }}
       signed_updates: ${{ inputs.release_mode == 'signed' }}
+      sign_macos: ${{ steps.commit.outputs.tag != '' || inputs.sign_macos_validation == true }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,7 +77,27 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "create_tag=$CREATE_TAG" >> "$GITHUB_OUTPUT"
-      - name: Check release signing settings
+      - name: Check Apple signing and notarization settings
+        if: steps.commit.outputs.tag != '' || inputs.sign_macos_validation == true
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
+          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
+          HAS_APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY != '' }}
+        run: |
+          missing=()
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || missing+=("APPLE_TEAM_ID (repository variable, 10-character Team ID)")
+          for secret in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY APPLE_API_ISSUER APPLE_API_PRIVATE_KEY; do
+            flag="HAS_$secret"
+            [[ "${!flag}" == true ]] || missing+=("$secret (repository secret)")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing or invalid macOS signing setting: %s\n' "${missing[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Check updater signing settings
         if: inputs.release_mode == 'signed'
         env:
           TAGGED_RELEASE: ${{ steps.commit.outputs.tag != '' }}
@@ -247,10 +273,22 @@ jobs:
           fs.writeFileSync(path, JSON.stringify(config, null, 2) + '\n');
           NODE
 
-      - name: Build macOS DMG
+      - name: Build signed and notarized macOS DMG
+        if: needs.candidate.outputs.sign_macos == 'true'
         env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash apps/desktop/scripts/build-signed-macos.sh
+
+      - name: Build macOS DMG for unsigned branch validation
+        if: needs.candidate.outputs.sign_macos != 'true'
+        env:
           TAURI_ENV_TARGET_TRIPLE: universal-apple-darwin
         run: |
           cd apps/desktop
@@ -268,7 +306,8 @@ jobs:
           path: dist/updater/
           if-no-files-found: error
 
-      - name: Locate required release artifacts
+      - name: Locate unsigned branch validation artifacts
+        if: needs.candidate.outputs.sign_macos != 'true'
         run: node apps/desktop/scripts/macos-release-artifacts.mjs --target universal-apple-darwin --github-env
 
       - name: Verify bundled caption engine with offline audio
@@ -280,12 +319,18 @@ jobs:
           node apps/desktop/scripts/test-caption-engine.mjs "apps/desktop/src-tauri/target/caption-native/whisper.cpp-${COMMIT}/samples/jfk.wav" "$CAPTION_ASSETS" 2>&1 | tee caption-fixture.log
 
       - name: Verify caption engine inside DMG
+        env:
+          SIGNED_MACOS: ${{ needs.candidate.outputs.sign_macos }}
         run: |
           set -o pipefail
           MOUNT=$(mktemp -d)
           trap 'hdiutil detach "$MOUNT"; rmdir "$MOUNT"' EXIT
           hdiutil attach "$DMG_SOURCE" -mountpoint "$MOUNT" -readonly -nobrowse
           PRODUCT=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').productName")
+          if [[ "$SIGNED_MACOS" == true ]]; then
+            codesign --verify --deep --strict "$MOUNT/$PRODUCT.app"
+            xcrun stapler validate "$MOUNT/$PRODUCT.app"
+          fi
           ASSETS="$MOUNT/$PRODUCT.app/Contents/Resources/resources/caption"
           lipo "$ASSETS/polarbear-caption-engine" -verify_arch arm64 x86_64
           COMMIT=$(node -p "require('./apps/desktop/src-tauri/resources/caption/manifest.json').engine.commit")

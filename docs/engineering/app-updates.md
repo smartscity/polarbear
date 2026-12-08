@@ -30,6 +30,25 @@ The [Tauri updater documentation](https://v2.tauri.app/plugin/updater/) defines 
 
 ## Signing and first release
 
+### macOS Developer ID signing and notarization
+
+Every tagged release requires Apple signing and notarization for its macOS DMG. Export the **Developer ID Application** certificate and its private key as a password-protected `.p12` from Keychain Access. Create a dedicated App Store Connect team API key with the Developer role for notarization. Keep both private keys out of the repository. See [Apple's certificate guide](https://developer.apple.com/help/account/certificates/create-developer-id-certificates) and the [Tauri macOS signing guide](https://v2.tauri.app/distribute/sign/macos/).
+
+| Setting | Location | Value |
+| --- | --- | --- |
+| `APPLE_TEAM_ID` | Repository variable | Ten-character Team ID from Apple Developer membership. Keep it the same across releases to preserve the signing identity. |
+| `APPLE_CERTIFICATE` | Repository secret | Base64 text of the exported `.p12`, on one line. |
+| `APPLE_CERTIFICATE_PASSWORD` | Repository secret | Password used to export the `.p12`. |
+| `APPLE_API_KEY` | Repository secret | App Store Connect API Key ID. |
+| `APPLE_API_ISSUER` | Repository secret | App Store Connect API Issuer ID. |
+| `APPLE_API_PRIVATE_KEY` | Repository secret | Contents of the App Store Connect `.p8` file. |
+
+The release checks for these settings before scheduling platform builds. The macOS build imports the certificate into a temporary runner keychain and selects the Developer ID Application identity for the configured team. The caption helper receives a secure timestamp and Hardened Runtime signature before Tauri seals and notarizes the app. The workflow verifies the app, helper and DMG signatures, submits the DMG to Apple, staples its ticket, and verifies the app and ticket inside the mounted image before upload. The build step removes its temporary keychain and API key file on exit.
+
+For a first signed test, dispatch **Release Polarbear** with both tag inputs blank and `sign_macos_validation` enabled. The DMG is available as an Actions artifact for installation and permission checks. Ordinary branch validation leaves this option off. The first upgrade from an unsigned app can require one fresh macOS authorization. Verify capture, restart and the next signed upgrade on an installed copy.
+
+### Tauri updater signing
+
 The checked-in configuration has an empty public key. Such builds display an explicit unconfigured message and do not contact the update endpoint. Tag pushes and the default `manual` release mode build downloadable installers without enabling in-app updates. To publish a signed updater release, run **Release Polarbear** with `new_release_tag` (or `release_tag` for an existing tag) and select `release_mode: signed`. Signed updater releases must have these GitHub Actions settings:
 
 | Setting | Location | Value |

@@ -1,5 +1,9 @@
 {
   "bundle": {
-    "resources": ["resources/caption/*"]
+    "resources": ["resources/caption/*"],
+    "macOS": {
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.macos.plist"
+    }
   }
 }

@@ -55,6 +55,9 @@ test("release workflow retains the app and verifies the mounted DMG before uploa
   const workflow = await readFile(new URL("../../../.github/workflows/release.yml", import.meta.url), "utf8");
   assert.match(workflow, /tauri build --target universal-apple-darwin --bundles app,dmg/);
   assert.match(workflow, /macos-release-artifacts\.mjs --target universal-apple-darwin --github-env/);
+  assert.match(workflow, /sign_macos: \$\{\{ steps\.commit\.outputs\.tag != '' \|\| inputs\.sign_macos_validation == true \}\}/);
+  assert.match(workflow, /name: Build signed and notarized macOS DMG\s+if: needs\.candidate\.outputs\.sign_macos == 'true'/);
+  assert.match(workflow, /name: Build macOS DMG for unsigned branch validation\s+if: needs\.candidate\.outputs\.sign_macos != 'true'/);
   assert.match(workflow, /hdiutil attach .* -readonly -nobrowse/);
   assert.ok(workflow.indexOf("Verify caption engine inside DMG") < workflow.indexOf("Upload DMG build artifact"));
   assert.match(workflow, /name: Upload DMG to GitHub Release\s+if: env\.RELEASE_TAG != ''/);

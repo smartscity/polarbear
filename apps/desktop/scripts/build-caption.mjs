@@ -53,7 +53,9 @@ if (process.platform === "darwin") {
   const binary = join(assets, "polarbear-caption-engine");
   if (binaries.length === 2) run("/usr/bin/lipo", ["-create", ...binaries, "-output", binary]);
   else await copyFile(binaries[0], binary);
-  run("/usr/bin/codesign", ["--force", "--sign", process.env.APPLE_SIGNING_IDENTITY || "-", "--timestamp=none", binary]);
+  const signingIdentity = process.env.APPLE_SIGNING_IDENTITY || "-";
+  const signingOptions = signingIdentity === "-" ? ["--timestamp=none"] : ["--timestamp", "--options", "runtime"];
+  run("/usr/bin/codesign", ["--force", "--sign", signingIdentity, ...signingOptions, binary]);
   run("/usr/bin/lipo", ["-info", binary]);
   console.log("Caption engine and offline models verified. No runtime download is required.");
 }
