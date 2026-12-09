@@ -60,11 +60,11 @@ test("release workflow retains the app and verifies the mounted DMG before uploa
   assert.match(workflow, /macos-release-artifacts\.mjs --target universal-apple-darwin --github-env/);
   assert.match(workflow, /sign_macos: \$\{\{ steps\.commit\.outputs\.tag != '' \|\| inputs\.sign_macos_validation == true \}\}/);
   assert.match(workflow, /name: Build signed macOS DMG\s+if: needs\.candidate\.outputs\.sign_macos == 'true'/);
-  assert.match(workflow, /name: Notarize signed macOS DMG\s+if: needs\.candidate\.outputs\.sign_macos == 'true'/);
   assert.match(workflow, /name: Build macOS DMG for unsigned branch validation\s+if: needs\.candidate\.outputs\.sign_macos != 'true'/);
   assert.match(workflow, /hdiutil attach .* -readonly -nobrowse/);
-  assert.ok(workflow.indexOf("Notarize signed macOS DMG") < workflow.indexOf("Verify caption engine inside DMG"));
   assert.ok(workflow.indexOf("Verify caption engine inside DMG") < workflow.indexOf("Upload DMG build artifact"));
+  assert.ok(workflow.indexOf("Notarize signed macOS DMG") < workflow.indexOf("Verify notarized DMG can be mounted"));
+  assert.ok(workflow.indexOf("Verify notarized DMG can be mounted") < workflow.indexOf("Upload DMG build artifact"));
   assert.match(workflow, /name: Upload DMG to GitHub Release\s+if: env\.RELEASE_TAG != ''/);
   const triggers = workflow.split(/^on:\s*$/m)[1].split(/^concurrency:/m)[0];
   assert.match(triggers, /workflow_dispatch:[\s\S]*new_release_tag:/);
@@ -84,14 +84,14 @@ test("release verification, package builds and updater publication use the froze
   assert.match(workflow, /sha=\$\(git rev-parse HEAD\)/);
   const jobBlocks = workflow.split(/^jobs:\s*$/m)[1].split(/\n  (?=[\w-]+:\n)/);
   const jobs = new Map(jobBlocks.map(block => [block.split(":", 1)[0], block]));
-  for (const jobName of ["quality", "caption_gate", "caption_soak", "build_macos", "build_windows", "update_manifest"]) {
+  for (const jobName of ["quality", "caption_gate", "caption_soak", "build_macos", "submit_macos", "finish_macos", "build_windows", "update_manifest"]) {
     const job = jobs.get(jobName);
     assert.ok(job, `Missing release job ${jobName}`);
     const refs = Array.from(job.matchAll(/^ +ref: (.+)$/gm), match => match[1].trim());
     assert.deepEqual(refs, ["${{ needs.candidate.outputs.sha }}"], `${jobName} must use the frozen candidate`);
   }
   assert.match(jobs.get("quality"), /uses: \.\/\.github\/workflows\/quality\.yml/);
-  assert.match(jobs.get("build_windows"), /needs: \[candidate, quality, build_macos\]/);
+  assert.match(jobs.get("build_windows"), /needs: \[candidate, quality, build_macos, finish_macos\]/);
 });
 
 test("branch signing validation uses Intel and skips redundant native checks", async () => {
@@ -109,19 +109,35 @@ test("native runner delays allow DMG artifacts and prevent public release", asyn
   assert.match(build, /needs: candidate\n/);
   assert.doesNotMatch(build, /needs\.(quality|caption_gate|caption_soak)/);
   const publish = workflow.split("\n  publish_release:\n")[1];
-  assert.match(publish, /needs: \[candidate, quality, caption_gate, caption_soak, build_macos, build_windows, update_manifest\]/);
-  for (const required of ["quality", "caption_gate", "caption_soak", "build_macos", "build_windows"]) {
+  assert.match(publish, /needs: \[candidate, quality, caption_gate, caption_soak, build_macos, finish_macos, build_windows, update_manifest\]/);
+  for (const required of ["quality", "caption_gate", "caption_soak", "build_macos", "finish_macos", "build_windows"]) {
     assert.ok(publish.includes(`needs.${required}.result == 'success'`));
   }
+});
+
+test("notarization finalization can rerun from the preserved DMG and receipt", async () => {
+  const workflow = await readFile(new URL("../../../.github/workflows/release.yml", import.meta.url), "utf8");
+  const [, submitAndFinish] = workflow.split("\n  submit_macos:\n");
+  const [submit, finish] = submitAndFinish.split("\n  finish_macos:\n");
+  assert.match(submit, /needs: \[candidate, build_macos\]/);
+  assert.match(submit, /notarize-macos-dmg\.sh submit .*macos-notary-receipt\.json/);
+  assert.match(submit, /uses: actions\/upload-artifact@v6[\s\S]*name: macos-notary-receipt/);
+  const finishJob = finish.split("\n  build_windows:\n")[0];
+  assert.match(finishJob, /needs: \[candidate, build_macos, submit_macos\]/);
+  assert.match(finishJob, /name: macos-dmg-pending-notarization/);
+  assert.match(finishJob, /name: macos-notary-receipt/);
+  assert.match(finishJob, /notarize-macos-dmg\.sh finish .*macos-notary-receipt\.json/);
+  assert.doesNotMatch(finishJob, /notarize-macos-dmg\.sh submit/);
 });
 
 const notarize = promisify(execFile);
 const mockSubmission = "aabbccdd-0123-4000-8000-112233445566";
 
-async function notaryFixture(t, { submitError = "", checks = ["Accepted"] } = {}) {
+async function notaryFixture(t, { submitError = "", checks = ["Accepted"], reportDigest } = {}) {
   const f = await fixture(t, "universal-apple-darwin");
   const bin = join(f.options.targetDirectory, "bin");
   const calls = join(f.options.targetDirectory, "notary-calls");
+  const receipt = join(f.options.targetDirectory, "submission.json");
   await mkdir(bin);
   await writeFile(join(bin, "codesign"), `#!/bin/sh
 if [ "$1" = "--display" ]; then
@@ -143,6 +159,10 @@ if (tool === "notarytool" && action === "submit") {
     process.exit(1);
   }
   console.log(JSON.stringify({ id: "${mockSubmission}" }));
+} else if (tool === "notarytool" && action === "log") {
+  const sha256 = process.env.REPORT_DIGEST ||
+    require("node:crypto").createHash("sha256").update(fs.readFileSync(process.env.DMG_FILE)).digest("hex");
+  console.log(JSON.stringify({ status: "Accepted", sha256 }));
 } else if (tool === "notarytool") {
   const checkNumber = previous.split("\\n").filter(line =>
     line.startsWith('["notarytool","wait",') || line.startsWith('["notarytool","info",')).length;
@@ -156,7 +176,7 @@ if (tool === "notarytool" && action === "submit") {
 }
 `, { mode: 0o700 });
   const script = fileURLToPath(new URL("./notarize-macos-dmg.sh", import.meta.url));
-  const run = () => notarize("bash", [script, f.dmg], {
+  const run = action => notarize("bash", [script, action, f.dmg, receipt], {
     env: {
       ...process.env,
       PATH: bin + ":" + process.env.PATH,
@@ -168,10 +188,12 @@ if (tool === "notarytool" && action === "submit") {
       NOTARY_CALLS: calls,
       SUBMIT_ERROR: submitError,
       NOTARY_CHECKS: JSON.stringify(checks),
+      DMG_FILE: f.dmg,
+      REPORT_DIGEST: reportDigest ?? "",
     },
   });
   const history = async () => (await readFile(calls, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-  return { run, history };
+  return { run, history, dmg: f.dmg, receipt };
 }
 
 test("notarization retries a failed transfer on the regional endpoint and keeps the accepted submission ID", { skip: process.platform === "win32" }, async t => {
@@ -185,9 +207,10 @@ test("notarization retries a failed transfer on the regional endpoint and keeps 
       "Accepted",
     ],
   });
-  const result = await f.run();
-  assert.match(result.stdout, /check 1\/6: In Progress/);
-  assert.match(result.stdout, /check 2\/6: Unknown/);
+  await f.run("submit");
+  const result = await f.run("finish");
+  assert.match(result.stdout, /check 1\/4: In Progress/);
+  assert.match(result.stdout, /check 2\/4: Unknown/);
   assert.match(result.stdout, /notarization .+: Accepted/);
   const calls = await f.history();
   assert.deepEqual(calls.slice(0, 7), [
@@ -199,34 +222,55 @@ test("notarization retries a failed transfer on the regional endpoint and keeps 
     ["notarytool", "info", mockSubmission],
     ["notarytool", "wait", mockSubmission],
   ]);
-  assert.deepEqual(calls.slice(7).map(([, action]) => action), ["staple", "validate"]);
+  assert.deepEqual(calls.slice(7).map(([, action]) => action), ["log", "staple", "validate"]);
 });
 
 test("notarization stops on authentication errors and never staples an invalid submission", { skip: process.platform === "win32" }, async t => {
   const auth = await notaryFixture(t, { submitError: "Error: HTTP 401" });
-  await assert.rejects(auth.run(), /did not accept the DMG upload/);
+  await assert.rejects(auth.run("submit"), /did not accept the DMG upload/);
   assert.deepEqual(await auth.history(), [["notarytool", "submit", "--s3-acceleration"]]);
   const rejectedQuery = await notaryFixture(t, { checks: [{ error: "HTTP 403" }] });
-  await assert.rejects(rejectedQuery.run(), /Apple denied access/);
+  await rejectedQuery.run("submit");
+  await assert.rejects(rejectedQuery.run("finish"), /Apple denied access/);
   assert.deepEqual(await rejectedQuery.history(), [
     ["notarytool", "submit", "--s3-acceleration"],
     ["notarytool", "wait", mockSubmission],
     ["notarytool", "info", mockSubmission],
   ]);
   const invalid = await notaryFixture(t, { checks: ["Invalid"] });
-  await assert.rejects(invalid.run());
+  await invalid.run("submit");
+  await assert.rejects(invalid.run("finish"), /Invalid/);
   assert.deepEqual(await invalid.history(), [
     ["notarytool", "submit", "--s3-acceleration"],
     ["notarytool", "wait", mockSubmission],
   ]);
 });
 
-test("notarization leaves an unresolved submission pending after bounded checks", { skip: process.platform === "win32" }, async t => {
-  const pending = await notaryFixture(t, { checks: ["In Progress"] });
-  await assert.rejects(pending.run(), /after six checks \(last status: In Progress\)/);
-  const calls = await pending.history();
-  assert.deepEqual(calls, [
+test("a second finalization uses the original file and submission after a timeout", { skip: process.platform === "win32" }, async t => {
+  const pending = await notaryFixture(t, { checks: [...Array(4).fill("In Progress"), "Accepted"] });
+  await pending.run("submit");
+  await assert.rejects(pending.run("finish"), /last status: In Progress/);
+  const receipt = await readFile(pending.receipt, "utf8");
+  assert.deepEqual(await pending.history(), [
     ["notarytool", "submit", "--s3-acceleration"],
-    ...Array.from({ length: 6 }, () => ["notarytool", "wait", mockSubmission]),
+    ...Array.from({ length: 4 }, () => ["notarytool", "wait", mockSubmission]),
   ]);
+  await pending.run("finish");
+  assert.equal(await readFile(pending.receipt, "utf8"), receipt);
+  assert.deepEqual((await pending.history()).slice(5), [
+    ["notarytool", "wait", mockSubmission],
+    ["notarytool", "log", mockSubmission],
+    ["stapler", "staple", pending.dmg],
+    ["stapler", "validate", pending.dmg],
+  ]);
+});
+
+test("finalization requires the preserved DMG digest and matching Apple report", { skip: process.platform === "win32" }, async t => {
+  const f = await notaryFixture(t, { reportDigest: "unexpected" });
+  await f.run("submit");
+  await assert.rejects(f.run("finish"), /Apple did not accept the submitted DMG digest/);
+  assert.deepEqual((await f.history()).map(([, action]) => action), ["submit", "wait", "log"]);
+  await writeFile(f.dmg, "modified DMG");
+  await assert.rejects(f.run("finish"), /DMG does not match the submission receipt/);
+  assert.deepEqual((await f.history()).map(([, action]) => action), ["submit", "wait", "log"]);
 });

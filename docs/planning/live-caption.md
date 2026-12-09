@@ -339,6 +339,13 @@ packaging while caption optimization continues.
 - Signed DMG validation on a branch runs the packaging and mounted-app checks on
   an Intel macOS runner. It can upload a validation artifact before native release
   qualification and cannot create a tag or a release.
+- The release workflow preserves the signed DMG and the Apple submission receipt
+  as separate Actions artifacts for 14 days. The receipt binds the submission ID
+  to the DMG SHA-256. Each finalization attempt allows up to four 15-minute Apple
+  waits. If it ends while Apple is still processing, re-run failed jobs on the
+  same workflow run. The finalization job resumes from the preserved artifacts,
+  checks Apple's accepted digest, staples the ticket and verifies the DMG before
+  making the installer available.
 
 ### 0.8 Diagnostic alpha packaging exception
 

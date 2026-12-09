@@ -308,15 +308,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bash apps/desktop/scripts/build-signed-macos.sh
 
-      - name: Notarize signed macOS DMG
-        if: needs.candidate.outputs.sign_macos == 'true'
-        env:
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: bash apps/desktop/scripts/notarize-macos-dmg.sh "$DMG_SOURCE"
-
       - name: Build macOS DMG for unsigned branch validation
         if: needs.candidate.outputs.sign_macos != 'true'
         env:
@@ -336,6 +327,7 @@ jobs:
           name: updater-macos
           path: dist/updater/
           if-no-files-found: error
+          overwrite: true
 
       - name: Locate unsigned branch validation artifacts
         if: needs.candidate.outputs.sign_macos != 'true'
@@ -361,7 +353,6 @@ jobs:
           PRODUCT=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').productName")
           if [[ "$SIGNED_MACOS" == true ]]; then
             codesign --verify --deep --strict "$MOUNT/$PRODUCT.app"
-            xcrun stapler validate "$DMG_SOURCE"
             if [[ "$SIGNED_UPDATES" == true ]]; then
               xcrun stapler validate "$MOUNT/$PRODUCT.app"
             fi
@@ -380,6 +371,7 @@ jobs:
             caption-fixture.log
             caption-dmg-fixture.log
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Locate and rename DMG
         run: |
@@ -393,20 +385,103 @@ jobs:
           echo "Renamed DMG:"
           ls -la "$RENAMED_DMG"
 
-      - name: Show bundle files
+      - name: Preserve signed DMG before notarization
+        if: needs.candidate.outputs.sign_macos == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-dmg-pending-notarization
+          path: ${{ env.DMG_FILE }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+
+      - name: Upload unsigned branch DMG
+        if: needs.candidate.outputs.sign_macos != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Polarbear-macOS-${{ env.APP_VERSION }}
+          path: ${{ env.DMG_FILE }}
+          if-no-files-found: error
+          overwrite: true
+
+  submit_macos:
+    name: Submit macOS DMG to Apple
+    needs: [candidate, build_macos]
+    if: needs.candidate.outputs.sign_macos == 'true'
+    runs-on: macos-26-intel
+    env:
+      DMG_FILE: Polarbear_${{ needs.build_macos.outputs.app_version }}.dmg
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@v7
+        with:
+          name: macos-dmg-pending-notarization
+      - name: Submit signed DMG without waiting
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: bash apps/desktop/scripts/notarize-macos-dmg.sh submit "$DMG_FILE" "$RUNNER_TEMP/macos-notary-receipt.json"
+      - name: Preserve Apple submission receipt
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-notary-receipt
+          path: ${{ runner.temp }}/macos-notary-receipt.json
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  finish_macos:
+    name: Finalize notarized macOS DMG
+    needs: [candidate, build_macos, submit_macos]
+    runs-on: macos-26-intel
+    env:
+      APP_VERSION: ${{ needs.build_macos.outputs.app_version }}
+      RELEASE_TAG: ${{ needs.build_macos.outputs.release_tag }}
+      DMG_FILE: Polarbear_${{ needs.build_macos.outputs.app_version }}.dmg
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@v7
+        with:
+          name: macos-dmg-pending-notarization
+      - uses: actions/download-artifact@v7
+        with:
+          name: macos-notary-receipt
+          path: ${{ runner.temp }}
+      - name: Notarize signed macOS DMG
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: bash apps/desktop/scripts/notarize-macos-dmg.sh finish "$DMG_FILE" "$RUNNER_TEMP/macos-notary-receipt.json"
+      - name: Verify notarized DMG can be mounted
         run: |
-          echo "DMG files:"
-          find . -type f -name "*.dmg" -print
-
-          echo "macOS app bundles:"
-          find . -type d -path "*/bundle/macos/*.app" -print
-
+          MOUNT=$(mktemp -d)
+          trap 'hdiutil detach "$MOUNT"; rmdir "$MOUNT"' EXIT
+          hdiutil attach "$DMG_FILE" -mountpoint "$MOUNT" -readonly -nobrowse
+          PRODUCT=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').productName")
+          codesign --verify --deep --strict "$MOUNT/$PRODUCT.app"
       - name: Upload DMG build artifact
         uses: actions/upload-artifact@v6
         with:
           name: Polarbear-macOS-${{ env.APP_VERSION }}
           path: ${{ env.DMG_FILE }}
           if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
       - name: Upload DMG to GitHub Release
         if: env.RELEASE_TAG != ''
@@ -454,7 +529,7 @@ jobs:
 
   build_windows:
     name: Build Windows installers
-    needs: [candidate, quality, build_macos]
+    needs: [candidate, quality, build_macos, finish_macos]
     if: needs.build_macos.outputs.release_tag != ''
     runs-on: windows-latest
     env:
@@ -610,10 +685,11 @@ jobs:
 
   publish_release:
     name: Publish verified installers
-    needs: [candidate, quality, caption_gate, caption_soak, build_macos, build_windows, update_manifest]
+    needs: [candidate, quality, caption_gate, caption_soak, build_macos, finish_macos, build_windows, update_manifest]
     if: >-
       ${{ !cancelled() && needs.quality.result == 'success' && needs.caption_gate.result == 'success' &&
           needs.caption_soak.result == 'success' && needs.build_macos.result == 'success' &&
+          needs.finish_macos.result == 'success' &&
           needs.build_windows.result == 'success' &&
           (needs.candidate.outputs.signed_updates != 'true' || needs.update_manifest.result == 'success') }}
     runs-on: ubuntu-latest
