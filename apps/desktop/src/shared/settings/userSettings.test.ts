@@ -48,6 +48,13 @@ describe("settings persistence", () => {
     await updateUserSettings({ selectionTranslation: false });
     expect(readUserSettings()).toMatchObject({ caption: { source: "microphone" }, keybindings: { "caption.start": "Mod+Alt+L" }, selectionTranslation: false });
   });
+  it("remembers opting out of automatic update checks across unrelated changes", async () => {
+    mockWindow();
+    expect(readUserSettings().automaticUpdateChecks).toBe(true);
+    await updateUserSettings({ automaticUpdateChecks: false });
+    await updateUserSettings({ theme: "dark" });
+    expect(readUserSettings().automaticUpdateChecks).toBe(false);
+  });
   it("defaults caption translation off and persists a new explicit opt-in", async () => {
     const values = mockWindow();
     expect(readUserSettings().caption).toMatchObject({ showChinese: false, language: "english" });
@@ -135,6 +142,7 @@ describe("parseUserSettings", () => {
       caption: DEFAULT_USER_SETTINGS.caption,
       layout: DEFAULT_USER_SETTINGS.layout,
       selectionTranslation: true,
+      automaticUpdateChecks: true,
       version: USER_SETTINGS_VERSION,
       language: "system",
       theme: "system",
@@ -155,6 +163,7 @@ describe("parseUserSettings", () => {
       caption: DEFAULT_USER_SETTINGS.caption,
       layout: DEFAULT_USER_SETTINGS.layout,
       selectionTranslation: true,
+      automaticUpdateChecks: true,
       version: USER_SETTINGS_VERSION,
       language: "zh-CN",
       theme: "dark",
@@ -170,6 +179,7 @@ describe("parseUserSettings", () => {
       caption: DEFAULT_USER_SETTINGS.caption,
       layout: DEFAULT_USER_SETTINGS.layout,
       selectionTranslation: true,
+      automaticUpdateChecks: true,
       version: USER_SETTINGS_VERSION,
       language: "system",
       theme: "system",

@@ -9,7 +9,7 @@ function fixture() {
 const accept = async (action: () => Promise<void>) => { await action(); return true; };
 
 describe("application update lifecycle", () => {
-  it("does not contact the network before a click or in an unconfigured build", async () => {
+  it("never contacts the update endpoint in an unconfigured build", async () => {
     const { session, port } = fixture();
     expect(port.configured).not.toHaveBeenCalled();
     vi.mocked(port.configured).mockResolvedValue(false);

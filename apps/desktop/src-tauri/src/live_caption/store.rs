@@ -14,6 +14,8 @@ pub struct Session {
     pub source: String,
     pub time_zone: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interruption_reason: Option<String>,
     pub count: i64,
 }
 
@@ -118,6 +120,14 @@ impl CaptionStore {
             CREATE TABLE IF NOT EXISTS intervals (
                 id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                 at_ms INTEGER NOT NULL, kind TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS caption_intervals ON intervals(session_id);
+            CREATE TABLE IF NOT EXISTS interruption_reasons (
+                interval_id INTEGER PRIMARY KEY REFERENCES intervals(id) ON DELETE CASCADE,
+                reason TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS caption_session_queue ON segments(session_id, id)
+                WHERE chinese IS NULL AND attempts<3;
+            CREATE INDEX IF NOT EXISTS caption_history_queue ON segments(id)
+                WHERE chinese IS NULL AND attempts<3;
             COMMIT;").map_err(storage)?;
         if version == 1 {
             connection.execute_batch("BEGIN IMMEDIATE; ALTER TABLE sessions ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC'; PRAGMA user_version=2; COMMIT;").map_err(storage)?;
@@ -163,6 +173,19 @@ impl CaptionStore {
     }
 
     pub fn state(&self, id: &str, status: &str, elapsed: i64, ended: bool) -> CaptionResult<()> {
+        self.state_with_reason(id, status, elapsed, ended, None)
+    }
+
+    // Add metadata to the original interval atomically, leaving the v2 history
+    // and its ordinary status names readable by earlier releases.
+    pub(super) fn state_with_reason(
+        &self,
+        id: &str,
+        status: &str,
+        elapsed: i64,
+        ended: bool,
+        reason: Option<&str>,
+    ) -> CaptionResult<()> {
         let tx = self.0.unchecked_transaction().map_err(storage)?;
         tx.execute(
             "UPDATE sessions SET status=?, ended_at=? WHERE id=?",
@@ -174,6 +197,13 @@ impl CaptionStore {
             params![id, elapsed, status],
         )
         .map_err(storage)?;
+        if let Some(reason) = reason {
+            tx.execute(
+                "INSERT INTO interruption_reasons(interval_id,reason) VALUES(?,?)",
+                params![tx.last_insert_rowid(), reason],
+            )
+            .map_err(storage)?;
+        }
         tx.commit().map_err(storage)
     }
 
@@ -196,7 +226,9 @@ impl CaptionStore {
 
     pub fn list(&self, query: &str, offset: u32) -> CaptionResult<Vec<Session>> {
         let mut statement = self.0.prepare("SELECT s.id,s.title,s.place,s.started_at,s.ended_at,s.source,s.status,
-            (SELECT count(*) FROM segments WHERE session_id=s.id),s.time_zone FROM sessions s
+            (SELECT count(*) FROM segments WHERE session_id=s.id),s.time_zone,
+            (SELECT r.reason FROM intervals i JOIN interruption_reasons r ON r.interval_id=i.id
+                WHERE i.session_id=s.id ORDER BY i.id DESC LIMIT 1) FROM sessions s
             WHERE instr(lower(s.title || ' ' || s.place || ' ' || date(s.started_at/1000,'unixepoch')),lower(?1))>0 OR EXISTS
             (SELECT 1 FROM segments WHERE session_id=s.id AND instr(lower(english || ' ' || coalesce(chinese,'')),lower(?1))>0)
             ORDER BY started_at DESC LIMIT 50 OFFSET ?2").map_err(storage)?;
@@ -212,6 +244,7 @@ impl CaptionStore {
                     status: row.get(6)?,
                     count: row.get(7)?,
                     time_zone: row.get(8)?,
+                    interruption_reason: row.get(9)?,
                 })
             })
             .map_err(storage)?;
@@ -247,16 +280,23 @@ impl CaptionStore {
         self.segments(id, after, 200)
     }
 
-    pub fn claim(&self) -> CaptionResult<Option<Job>> {
+    pub fn claim(&self, live_session: Option<&str>) -> CaptionResult<Option<Job>> {
         let tx = self.0.unchecked_transaction().map_err(storage)?;
         let next = {
+            // Prefer current speech without sorting or scanning the history backlog.
+            // Each queue remains FIFO and an existing lease is never preempted.
             let mut statement = tx
                 .prepare(
-                    "SELECT id,english FROM segments WHERE chinese IS NULL AND attempts<3
-                AND (lease_until IS NULL OR lease_until<?) ORDER BY id LIMIT 1",
+                    "SELECT id,english FROM segments WHERE id=coalesce(
+                        (SELECT id FROM segments WHERE session_id=?1 AND chinese IS NULL AND attempts<3
+                         AND (lease_until IS NULL OR lease_until<?2) ORDER BY id LIMIT 1),
+                        (SELECT id FROM segments WHERE chinese IS NULL AND attempts<3
+                         AND (lease_until IS NULL OR lease_until<?2) ORDER BY id LIMIT 1))",
                 )
                 .map_err(storage)?;
-            let mut rows = statement.query([now()]).map_err(storage)?;
+            let mut rows = statement
+                .query(params![live_session, now()])
+                .map_err(storage)?;
             match rows.next().map_err(storage)? {
                 Some(row) => Some((
                     row.get::<_, i64>(0).map_err(storage)?,
@@ -362,8 +402,8 @@ mod tests {
         db.append(&id, 1, 0, 1000, "Hello world").unwrap();
         db.append(&id, 1, 0, 1000, "Hello world").unwrap();
         assert_eq!(db.list("", 0).unwrap()[0].count, 1);
-        let job = db.claim().unwrap().unwrap();
-        assert!(db.claim().unwrap().is_none());
+        let job = db.claim(None).unwrap().unwrap();
+        assert!(db.claim(None).unwrap().is_none());
         db.complete(job.id, "stale", Some("translation")).unwrap();
         assert_eq!(db.pending().unwrap(), 1);
         db.complete(job.id, &job.lease, Some("translation"))
@@ -379,10 +419,10 @@ mod tests {
         let db = database();
         let id = db.create("microphone").unwrap();
         db.append(&id, 1, 0, 1000, "Keep this").unwrap();
-        db.claim().unwrap();
+        db.claim(None).unwrap();
         db.recover().unwrap();
         assert_eq!(db.list("Keep", 0).unwrap()[0].status, "interrupted");
-        assert!(db.claim().unwrap().is_some());
+        assert!(db.claim(None).unwrap().is_some());
         db.delete(&id).unwrap();
         assert_eq!(db.pending().unwrap(), 0);
     }
@@ -437,7 +477,7 @@ mod tests {
             let db = CaptionStore::open(&path).unwrap();
             id = db.create("system").unwrap();
             db.append(&id, 1, 0, 1000, "Hello").unwrap();
-            let job = db.claim().unwrap().unwrap();
+            let job = db.claim(None).unwrap().unwrap();
             db.complete(job.id, &job.lease, Some("Translation"))
                 .unwrap();
         }
@@ -451,6 +491,42 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reopening_v2_history_retains_the_last_interruption_and_deleting_removes_its_reasons() {
+        let db = database();
+        let id = db.create("system").unwrap();
+        assert!(db.list("", 0).unwrap()[0].interruption_reason.is_none());
+        db.state_with_reason(&id, "paused", 10, false, Some("systemSuspended"))
+            .unwrap();
+        db.state(&id, "capturing", 20, false).unwrap();
+        db.state_with_reason(&id, "failed", 30, true, Some("deviceLost"))
+            .unwrap();
+        let reopened = CaptionStore::initialize(db.0).unwrap();
+        reopened.recover().unwrap();
+        assert_eq!(
+            reopened
+                .0
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            reopened.list("", 0).unwrap()[0]
+                .interruption_reason
+                .as_deref(),
+            Some("deviceLost")
+        );
+        reopened.delete(&id).unwrap();
+        assert_eq!(
+            reopened
+                .0
+                .query_row("SELECT count(*) FROM interruption_reasons", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

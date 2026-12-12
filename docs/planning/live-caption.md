@@ -38,7 +38,7 @@ Preferences v4 changes `caption.showChinese` from default-on display to explicit
 translation opt-in. Versions 1-3 migrate it to false because they did not record
 processing consent; other preferences are preserved. A new v4 opt-in persists.
 New installations copy English by default. Existing explicit copy-language choices
-remain valid. Both Settings and Caption options update the same preference.
+remain valid. Settings and the checkbox beside the audio source update the same preference.
 
 `caption_request` adds `live` (atomic status plus the last 200 finalized segments),
 optional `recordAudio` on `start` (default false), and `recordingsFolder` (opens only

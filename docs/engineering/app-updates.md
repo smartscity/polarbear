@@ -1,32 +1,44 @@
 # Desktop application updates
 
-Polarbear supports user-initiated, signed application updates on macOS and Windows. Use **About Polarbear → Check for updates** to check manually. Only a confirmed update shows the **download icon at the bottom of the left activity rail → Download update → Install and restart**. The rail stays empty before checking, when up to date, when unconfigured, or when a check fails. The icon shows a notification dot when an update is available, a progress ring during downloads, and a restart icon when ready. Closing the panel preserves the download. Manual installer builds offer a GitHub download link when signed updates are not configured. This replaces the packaged application and requires a restart. It does not replace frontend resources in a running process.
+Signed macOS and Windows builds check GitHub Releases on startup. A newer
+version adds a blue download icon above Feedback in the bottom-left rail.
+**Click once** to download, verify, install and restart. No package downloads
+on discovery. **Install later** keeps the verified download in memory instead.
+Closing the panel hides progress and preserves the action you chose.
+
+**About Polarbear** lets you turn automatic checks off, check manually, or use
+the separate **Download update** and **Install and restart** actions. Builds
+without a key only offer a link to the release page. In particular, **0.10.20
+and 0.10.21 require one manual installation** of an updater-enabled release.
+Changing the server cannot add a trusted key to either installed binary.
 
 ## Ownership and behavior
 
-| Owner | Responsibility |
-| --- | --- |
-| `UpdateSession` | One update resource, serialized operations, progress, failure/retry state, resource disposal. Its lifetime belongs to `App`, independently of the update panel. |
-| `AppUpdateControl` | Left-rail entry, session-derived badge/progress, accessible panel visibility and return focus. It performs no background checks and owns no download resource. |
-| `tauriUpdateAdapter` | Tauri updater/process integration, 30-second check timeout and 10-minute download timeout. |
-| `useDocumentSession.runWithSessionClosing` | Existing save/discard/cancel prompt, save completion checks, exclusion of conflicting file operations, and the non-interactive installation boundary. |
-| `app_update` | Configuration availability and native caption shutdown before installation. |
-| `app-updates.mjs` | Release configuration, deterministic artifact selection and complete platform manifest generation. |
+- The main window runs [scheduled checks](../../apps/desktop/src/features/update/automaticChecks.ts).
+  It waits one second after mounting, checks again after six hours on the
+  current version and waits 15 minutes after a check error. Hidden or offline
+  windows defer to visibility, focus or connectivity events. A manual check
+  shares the same session. Disabling the setting cancels scheduled work.
+- [UpdateSession](../../apps/desktop/src/features/update/updateSession.ts) owns the
+  native package independently of dialogs. Checks cannot replace an in-flight
+  download. Automatic checks also leave available, ready and failed installs alone.
+  Closing the application clears the package. A failed download can be retried.
+- The Tauri adapter checks the stable HTTPS manifest (30 seconds) and downloads
+  the selected platform package (10 minutes). A check error never means current.
+  The updater verifies package bytes and the signed version. A verification
+  failure stops before document handling or installation. Release notes render
+  as plain text. The Memory Engine has a separate update policy.
+- After verification, the existing document session asks about current unsaved
+  changes, including edits made during download. Cancel or save failure keeps
+  documents and the verified package available. An active or paused Live Caption
+  session blocks installation until the user stops it and retries. Preparing for
+  installation reaps completed helpers. macOS requires a bundled executable.
+- Failed installation requires a new check. If only restart failed, retry restart
+  without applying the package again. A restart request alone does not prove
+  the replacement process launched. Verify its running version.
 
-The update controller uses an explicit state machine and a narrow framework adapter. The existing document-session owner retains save and exit policy; no second document registry or update event bus is introduced. UI state does not own native installation logic.
-
-- Startup and opening About make no update network requests. Only clicking the check/download controls initiates them.
-- Checks use the public GitHub Releases HTTPS endpoint. There is no new telemetry, remote rendering or persisted opt-in setting.
-- Downloading does not install. The application remains editable while a package downloads.
-- Cancelling the save prompt or cancelling/failing a save leaves the package ready and the documents open. Explicit discard follows the existing quit policy.
-- The session becomes non-interactive before native preparation/installation. Installation failure reopens interaction and requires a new check; restart failure retains the installed state and offers restart without installing twice.
-- Native preparation stops the caption helper after the document session accepts installation. Cancelling quit or failing to save leaves capture running. A previously deleted session cannot block preparation. The native exit handler preserves the restart exit code while draining caption shutdown.
-- Network errors, missing release assets and signature failures are errors, never “up to date.” Check/download failures allow explicit retry; there is no unbounded automatic retry.
-- Closing the update panel keeps the update in the application session. Closing the application discards it. No background polling or download cancellation is provided in this version; requests have bounded timeouts.
-- Release notes are displayed as plain text.
-- The Memory Engine update policy remains independent and unchanged.
-
-The [Tauri updater documentation](https://v2.tauri.app/plugin/updater/) defines the package/signature format and platform installation behavior. Plugin versions are pinned to versions compatible with the existing Tauri 2.11 application. The Rust plugin verifies the downloaded package signature before exposing successful download completion.
+See the [Tauri updater documentation](https://v2.tauri.app/plugin/updater/) for the
+platform package format and installation behavior.
 
 ## Signing and first release
 
@@ -49,7 +61,12 @@ For a first signed test, dispatch **Release Polarbear** with both tag inputs bla
 
 ### Tauri updater signing
 
-The checked-in configuration has an empty public key. Such builds display an explicit unconfigured message and do not contact the update endpoint. Tag pushes and the default `manual` release mode build downloadable installers without enabling in-app updates. To publish a signed updater release, run **Release Polarbear** with `new_release_tag` (or `release_tag` for an existing tag) and select `release_mode: signed`. Signed updater releases must have these GitHub Actions settings:
+Stable tag pushes and formal stable releases require signed updates. Dispatch
+**Release Polarbear** on `main` with `new_release_tag` and `release_mode: signed`.
+A manual stable dispatch fails before packaging. Only prereleases can explicitly
+use manual installers. A tag push for a prerelease defaults to manual. Branch
+validation never publishes an updater. Configure these GitHub Actions settings
+before activating the stable channel.
 
 | Setting | Location | Value |
 | --- | --- | --- |
@@ -59,9 +76,21 @@ The checked-in configuration has an empty public key. Such builds display an exp
 
 Generate the key pair with `npx tauri signer generate -w <secure-directory>/polarbear.key`, outside the repository, and preserve a secure backup. Keep the same public key across releases. Losing the private key prevents updates to installed builds trusting that key. Do not print the private key or commit it. Updater signing is separate from Apple signing/notarization and Windows code signing.
 
-The release workflow injects the public key and enables `bundle.createUpdaterArtifacts` only for tagged builds in `signed` mode. Missing signing configuration fails a signed updater release before packaging. Manual installer builds clear the updater public key and disable updater artifacts, so they need no updater signing secrets and cannot install unsigned in-app updates. Both modes retain the same quality, native caption, and packaged-resource checks.
+Pin the SHA-256 of the trimmed public key file (the base64 text, without a
+trailing newline) in `apps/desktop/scripts/updater-key.sha256`. The file contains
+one lowercase hexadecimal digest. Verify it against the intended public key
+before committing. The preflight, platform configuration and manifest job
+must all match that fingerprint. A different trust root needs a migration
+through a version trusted by existing installations.
 
-In signed mode, the macOS universal `.app.tar.gz` serves both `darwin-aarch64` and `darwin-x86_64`. The Windows NSIS `.exe` serves `windows-x86_64`. Each artifact has a Tauri `.sig`. A manifest job requires both platform builds, uploads their signed packages, then uploads `latest.json` last. Incomplete, ambiguous or mixed-version artifact sets fail.
+The checked-in development configuration has an empty public key. The workflow
+injects the pinned key, enables `requireSignedVersion` and generates updater
+artifacts for signed releases. Only the build steps receive the private key.
+Unsigned test builds do not contact the endpoint. Apple signing and notarization
+remain required for the macOS distribution. The updater archive also needs the
+signed and stapled app.
+
+In signed mode, the macOS universal `.app.tar.gz` serves both `darwin-aarch64` and `darwin-x86_64`. The Windows NSIS `.exe` serves `windows-x86_64`. Each artifact has a Tauri `.sig`. A manifest job requires both platform builds, uploads their signed packages, then uploads `latest.json` last. The manifest job verifies both package signatures, signed versions and platform URLs, then checks the drafted asset digests against the verified files. Incomplete, ambiguous or mixed-version artifact sets fail.
 
 Both modes stage a draft Release while building. After both platform builds succeed, the publish job verifies that the expected DMG and Windows installer are nonempty, then publishes the Release. Signed mode additionally requires a successful manifest job and a nonempty `latest.json`. Stable releases become latest; prereleases do not. Existing public releases cannot be overwritten. For a new version, dispatch **Release Polarbear** from `main` with `new_release_tag` set to the requested version. The workflow freezes the dispatch commit, applies the same stable or alpha caption policy as a tag push, and creates the tag only after all required checks pass and both installers are present in the draft. A failed gate leaves the new tag unused. The final job verifies that the tag points at the frozen commit before publishing.
 
@@ -71,22 +100,12 @@ The endpoint is `https://github.com/smartscity/polarbear/releases/latest/downloa
 
 Existing installations without the updater must install the first updater-enabled release manually. Subsequent releases can use the in-app flow. The application bundle must be installed in a writable location, rather than run directly from its read-only DMG.
 
-## Validation boundary
+## Verification
 
-Local automated evidence covers state transitions, resource handling, manifest generation, UI interaction, and the existing document-save/quit regressions. Browser tests substitute native IPC and do not prove a real package replacement or restart.
-
-Before first public activation, use isolated installations to verify an upgrade between two signed versions on both macOS and Windows, invalid signatures, a failed/denied installation, saved document restoration after restart, and a cancelled save. This task does not configure repository secrets, publish a release, or replace the user's running application.
-
-### Local verification, 2026-12-02
-
-| Check | Result | Evidence boundary |
-| --- | --- | --- |
-| Update lifecycle and locale unit tests | PASS, 12 tests | Includes duplicate operations, cancellation, preparation/download/install/restart failure and late response disposal; native operations are mocked. |
-| Release configuration/artifact tests | PASS, 2 tests | Fixture files cover incomplete/mixed/duplicate platforms, missing signatures and ambiguous artifacts. |
-| Update and navigation/settings browser tests | PASS, 60 tests | Includes save failure, cancellation, successful save/discard and existing document race regressions; native IPC is mocked. |
-| Final update UI recheck | PASS, 5 tests | Repeated after final layout changes; inspected `apps/desktop/test-results/app-update-ready.png`. |
-| TypeScript, ESLint, frontend production build | PASS | Build reports the existing large-chunk advisory. |
-| Rust check, all-target Clippy with warnings denied, rustfmt | PASS | Current macOS host; dependencies retain Tauri 2.11.2. |
-| Workflow YAML parse and diff whitespace | PASS | Syntax checks do not prove a hosted release run. |
-| Real signed package replacement/restart | NOT_RUN | Requires isolated packaged installations and a configured release key. |
-| Windows native build, GitHub Actions release, public update channel | NOT_RUN | No release or repository-secret changes were performed. |
+The [issue register](data-safety-tracker.md#desktop-update-and-caption-follow-up) tracks
+the verification scope. Keep browser tests with mocked IPC, isolated signed
+upgrades and public package acceptance distinct. For each production platform,
+install the first trusted build on a disposable profile. Exercise an upgrade from
+that build to the next signed release. Verify the new process version, document
+state, saved preferences, no same-version offer and the cancellation path.
+Retain the existing install when verification fails or the target is read-only.

@@ -40,6 +40,7 @@ export function AppUpdateControl({ session, guard }: { session: UpdateSession; g
       aria-haspopup="dialog" aria-expanded={open} aria-controls="app-update-dialog"
       onClick={() => {
         setOpen(true);
+        if (available) void session.download(guard);
       }}>
       {ready ? <RotateCw aria-hidden="true" /> : <Download aria-hidden="true" />}
       {(available || ready || state.phase === "error") && <span className="app-update-dot" aria-hidden="true" />}

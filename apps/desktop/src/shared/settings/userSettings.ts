@@ -24,6 +24,7 @@ export type UserSettings = {
   language: LanguagePreference;
   theme: ThemePreference;
   selectionTranslation: boolean;
+  automaticUpdateChecks: boolean;
   caption: CaptionPreferences;
   keybindings: KeybindingOverrides;
   layout: LayoutPreferences;
@@ -34,6 +35,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   language: "system",
   theme: "system",
   selectionTranslation: true,
+  automaticUpdateChecks: true,
   caption: DEFAULT_CAPTION,
   layout: DEFAULT_LAYOUT,
   keybindings: {}
@@ -62,7 +64,7 @@ export function initializeUserSettings(): Promise<void> {
   return initializeSettings(readStoredSettings);
 }
 
-export type UserSettingsPatch = Partial<Pick<UserSettings, "language" | "theme" | "selectionTranslation">> & {
+export type UserSettingsPatch = Partial<Pick<UserSettings, "language" | "theme" | "selectionTranslation" | "automaticUpdateChecks">> & {
   caption?: Partial<CaptionPreferences>;
   layout?: Partial<LayoutPreferences>;
   // null disables a binding; undefined removes the override and restores its default.
@@ -118,6 +120,7 @@ export function parseUserSettings(value: unknown): UserSettings {
     language: isLanguagePreference(value.language) ? value.language : "system",
     theme: isThemePreference(value.theme) ? value.theme : "system",
     selectionTranslation: typeof value.selectionTranslation === "boolean" ? value.selectionTranslation : true,
+    automaticUpdateChecks: value.automaticUpdateChecks !== false,
     caption: parseCaption(value.caption, value.version === 4 || value.version === USER_SETTINGS_VERSION),
     layout: parseLayoutPreferences(value.layout),
     keybindings

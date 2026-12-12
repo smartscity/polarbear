@@ -22,15 +22,18 @@ export type UpdateSnapshot = Readonly<{
   received?: number;
   total?: number;
   error?: string;
+  installAfterDownload?: boolean;
 }>;
 export type SessionCloseGuard = (action: () => Promise<void>) => Promise<boolean>;
 
-/** Owns one update resource and serializes all user-triggered update operations. */
+/** Owns one update resource and serializes automatic checks and user-triggered updates. */
 export class UpdateSession {
   private snapshot: UpdateSnapshot = { phase: "idle" };
   private listeners = new Set<() => void>();
   private update: UpdatePackage | null = null;
   private generation = 0;
+  private checkedAt = 0;
+  get lastCheckAt() { return this.checkedAt; }
 
   constructor(private readonly port: UpdatePort) {}
 
@@ -51,6 +54,7 @@ export class UpdateSession {
 
   async check() {
     if (!["idle", "current", "unconfigured", "error", "available", "ready"].includes(this.snapshot.phase)) return;
+    this.checkedAt = Date.now();
     const generation = ++this.generation;
     const previous = this.update;
     this.update = null;
@@ -70,16 +74,23 @@ export class UpdateSession {
     }
   }
 
-  async download() {
+  deferInstall() {
+    if (this.snapshot.phase === "downloading") this.publish({ ...this.snapshot, installAfterDownload: false });
+  }
+
+  async download(installGuard?: SessionCloseGuard) {
     if (this.snapshot.phase !== "available" || !this.update) return;
     const generation = this.generation;
     const update = this.update;
-    this.publish({ ...this.snapshot, phase: "downloading", error: undefined, received: 0, total: undefined });
+    this.publish({ ...this.snapshot, phase: "downloading", installAfterDownload: Boolean(installGuard), error: undefined, received: 0, total: undefined });
     try {
       await update.download((received, total) => {
-        if (generation === this.generation) this.publish({ ...this.snapshot, received, total });
+        if (generation === this.generation && this.snapshot.phase === "downloading") this.publish({ ...this.snapshot, received, total });
       });
-      if (generation === this.generation) this.publish({ ...this.snapshot, phase: "ready" });
+      if (generation !== this.generation) return;
+      const shouldInstall = this.snapshot.installAfterDownload;
+      this.publish({ ...this.snapshot, phase: "ready", installAfterDownload: false });
+      if (shouldInstall && installGuard) await this.install(installGuard);
     } catch (error) {
       if (generation === this.generation) this.fail(error, "available");
     } finally {
@@ -91,11 +102,13 @@ export class UpdateSession {
     if (this.snapshot.phase !== "ready" || !this.update) return;
     const update = this.update;
     this.publish({ ...this.snapshot, phase: "preparing", error: undefined });
+    let installing = false;
     let installed = false;
     try {
       const completed = await guard(async () => {
         await this.port.prepareInstall();
         this.publish({ ...this.snapshot, phase: "installing" });
+        installing = true;
         await update.install();
         installed = true;
         this.publish({ ...this.snapshot, phase: "restarting" });
@@ -104,7 +117,7 @@ export class UpdateSession {
       this.publish({ ...this.snapshot, phase: completed ? "installed" : "ready" });
     } catch (error) {
       // A failed restart must never apply an already installed package a second time.
-      this.fail(error, installed ? "installed" : "error");
+      this.fail(error, installed ? "installed" : installing ? "error" : "ready");
     }
   }
 

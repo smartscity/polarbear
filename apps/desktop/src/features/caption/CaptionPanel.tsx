@@ -34,6 +34,7 @@ export function CaptionPanel() {
   const content = useRef<HTMLDivElement>(null);
   const viewRevision = useRef<number | undefined>(undefined);
   const selectedId = selected ?? status?.sessionId;
+  const suspended = status?.state === "paused" && status.error === "systemSuspended";
   const active = status && ["capturing", "starting", "paused"].includes(status.state);
   const fail = (reason: unknown) => setError(reason instanceof TauriCommandError ? reason.code : "caption.operationFailed");
   const perform = (action: () => Promise<unknown>, success?: () => void) => {
@@ -113,7 +114,7 @@ export function CaptionPanel() {
           const pending = await executeCaptionCommand("caption.copy", selectedId ?? undefined);
           setNotice(t("caption.copied", { count: typeof pending === "number" ? pending : 0 }));
         }), !segments.length)}
-        {!history && active && button("caption.pauseResume", status?.state === "paused" ? <Play size={18} /> : <Pause size={18} />, () => perform(() => executeCaptionCommand("caption.pauseResume")))}
+        {!history && active && !suspended && button("caption.pauseResume", status?.state === "paused" ? <Play size={18} /> : <Pause size={18} />, () => perform(() => executeCaptionCommand("caption.pauseResume")))}
         {!history && active && button("caption.stop", <Square size={18} />, () => perform(() => executeCaptionCommand("caption.stop")))}
         {!active && !history && button("caption.start", <Play size={18} />, () => perform(async () => {
           await executeCaptionCommand("caption.start", undefined, "txt", recordAudio);
@@ -128,6 +129,17 @@ export function CaptionPanel() {
         await changeCaptionSource(next);
         setStatus(await captionRequest<"status">({ action: "status" }));
       })} />
+      <label className="caption-translation-toggle" title={t("caption.showChinese")}>
+        <input type="checkbox" aria-label={t("caption.showChinese")} checked={preferences.showChinese} onChange={(event) => {
+          void updateUserSettings({ caption: { showChinese: event.target.checked } }).catch(() => setError("settings.saveFailed"));
+        }} />{t("caption.translateShort")}
+      </label>
+    </div>}
+    {!history && suspended && <div className="caption-notice caption-suspended" role="status">
+      <span>{t("caption.suspendedHint")}</span>
+      <button type="button" disabled={busy} onClick={() => perform(() => captionRequest({ action: "resume" }))}>
+        <Play size={14} aria-hidden="true" />{t("caption.resumeSession")}
+      </button>
     </div>}
     <div className="caption-options caption-options-popover" id="caption-options" popover="auto">
       <label title={t("caption.recordAudioHelp")}><input type="checkbox" checked={active ? !!status.recordAudio : recordAudio} disabled={!!active} onChange={event => setRecordAudio(event.target.checked)} />{t("caption.recordAudio")}</label>
@@ -136,9 +148,6 @@ export function CaptionPanel() {
       {button("caption.pin", <Pin size={18} fill={preferences.pinned ? "currentColor" : "none"} />, () => {
         void updateUserSettings({ caption: { pinned: !preferences.pinned } }).catch(() => setError("settings.saveFailed"));
       })}
-      <label><input type="checkbox" checked={preferences.showChinese} onChange={(event) => {
-        void updateUserSettings({ caption: { showChinese: event.target.checked } }).catch(() => setError("settings.saveFailed"));
-      }} />{t("caption.showChinese")}</label>
       <label>{t("caption.copyLanguage")} <select value={preferences.language} onChange={(event) => {
         const language = event.target.value;
         if (language === "english" || language === "chinese" || language === "bilingual") {
@@ -153,7 +162,7 @@ export function CaptionPanel() {
       </select></label>
       {button("caption.export", <Download size={16} />, () => perform(() => executeCaptionCommand("caption.export", selectedId ?? undefined, format)), !segments.length)}
     </div>
-    {(error || pollError || status?.error) && <p role="alert" className="caption-error">{t(error || pollError || `caption.${status?.error}`)}</p>}
+    {(error || pollError || (!suspended && status?.error)) && <p role="alert" className="caption-error">{t(error || pollError || `caption.${status?.error}`)}</p>}
     {status?.recordingFailed && <p role="alert" className="caption-error">{t("caption.recordingFailed")}</p>}
     {notice && <p role="status" className="caption-notice"><Check size={14} />{notice}</p>}
     {history && !selected ? <div className="caption-history">
@@ -162,6 +171,7 @@ export function CaptionPanel() {
       {sessions.map((session) => <button key={session.id} type="button" className="caption-session" onClick={() => { setSelected(session.id); setAfter(0); }}>
         <strong>{session.title || new Date(session.startedAt).toLocaleString()}</strong>
         <span>{session.place} · {t(`caption.${session.source}`)} · {session.count} · {session.timeZone}</span>
+        {session.interruptionReason && <span>{t(`caption.${session.interruptionReason}`)}</span>}
       </button>)}
       {offset > 0 && <button onClick={() => setOffset(Math.max(0, offset - 50))}>{t("caption.previous")}</button>}
       {sessions.length === 50 && <button onClick={() => setOffset(offset + 50)}>{t("caption.next")}</button>}
@@ -194,6 +204,6 @@ export function CaptionPanel() {
         {button("caption.retryTranslation", <RotateCw size={16} />, () => perform(() => captionRequest({ action: "retry", id: selected })))}
       </div>}
     </>}
-    <footer><span>{captionTimestamp(status?.elapsedMs ?? 0)}</span><meter min={0} max={100} value={status?.audioLevel ?? 0} aria-label={t("caption.audioLevel")} title={t("caption.audioLevel")} /><span role="status">{t(active && status.recordAudio && !status.recordingFailed ? "caption.recordingAudio" : "caption.localOnly")}</span></footer>
+    <footer><span>{captionTimestamp(status?.elapsedMs ?? 0)}</span><meter min={0} max={100} value={status?.audioLevel ?? 0} aria-label={t("caption.audioLevel")} title={t("caption.audioLevel")} /><span role="status">{t(status?.state === "capturing" && status.recordAudio && !status.recordingFailed ? "caption.recordingAudio" : "caption.localOnly")}</span></footer>
   </main>;
 }

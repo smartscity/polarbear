@@ -274,3 +274,24 @@ test("finalization requires the preserved DMG digest and matching Apple report",
   await assert.rejects(f.run("finish"), /DMG does not match the submission receipt/);
   assert.deepEqual((await f.history()).map(([, action]) => action), ["submit", "wait", "log"]);
 });
+
+test("release DMG detach retries a transient busy mount and reports persistent failure", { skip: process.platform === "win32" }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "polarbear detach "));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mount = join(root, "mount");
+  await mkdir(mount);
+  await writeFile(join(root, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  await writeFile(join(root, "hdiutil"), `#!/bin/sh
+[ "$1" = detach ] && [ "$2" = "$MOUNT" ] && [ "$#" = 2 ] || exit 1
+echo detach >> "$CALLS"
+[ "$(wc -l < "$CALLS")" -ge "$READY" ]
+`, { mode: 0o700 });
+  const script = fileURLToPath(new URL("./detach-release-dmg.sh", import.meta.url));
+  const run = ready => notarize("bash", [script, mount], {
+    env: { ...process.env, PATH: root + ":" + process.env.PATH, MOUNT: mount, READY: ready, CALLS: join(root, ready) },
+  });
+  await assert.rejects(run("9"), /Could not detach/);
+  assert.equal(await readFile(join(root, "9"), "utf8"), "detach\n".repeat(5));
+  await run("2");
+  assert.equal(await readFile(join(root, "2"), "utf8"), "detach\n".repeat(2));
+});

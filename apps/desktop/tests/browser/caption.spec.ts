@@ -13,6 +13,7 @@ async function initialize(page: Page, history = false) {
   await page.addInitScript(() => {
     let state = "capturing";
     let source = "system";
+    let suspension: string | null = null;
     let partial = "An unfinished sentence";
     let viewRevision = 0;
     let historyRequested = false;
@@ -24,6 +25,7 @@ async function initialize(page: Page, history = false) {
     ];
     const calls: unknown[] = [];
     Object.assign(window, {
+      __suspendCapture: () => { state = "paused"; suspension = "systemSuspended"; },
       __setCaptionPartial: (text: string) => { partial = text; },
       __appendCaption: (text: string) => {
         const id = (rows.at(-1)?.id ?? 0) + 1;
@@ -46,15 +48,15 @@ async function initialize(page: Page, history = false) {
         const request = args.request;
         calls.push(request);
         switch (request.action) {
-          case "status": return { sessionId: "fixture", state, source, partial, elapsedMs: 5000, audioLevel: 0, error: null, viewRevision, historyRequested, recordAudio };
+          case "status": return { sessionId: "fixture", state, source, partial, elapsedMs: 5000, audioLevel: 0, error: suspension, viewRevision, historyRequested, recordAudio };
           case "live": {
             if (failPoll) throw new Error("Fixture polling failure");
-            return { status: { sessionId: "fixture", state, source, partial, elapsedMs: 5000, audioLevel: 0, error: null, viewRevision, historyRequested, recordAudio }, segments: structuredClone(rows.slice(-200)) };
+            return { status: { sessionId: "fixture", state, source, partial, elapsedMs: 5000, audioLevel: 0, error: suspension, viewRevision, historyRequested, recordAudio }, segments: structuredClone(rows.slice(-200)) };
           }
           case "tail": case "segments": case "snapshot": return structuredClone(rows);
-          case "list": return [{ id: "fixture", title: "Fixture meeting", place: "Room A", startedAt: 1700000000000, endedAt: null, source: "system", status: state, count: 2 }];
+          case "list": return [{ id: "fixture", title: "Fixture meeting", place: "Room A", startedAt: 1700000000000, endedAt: null, source: "system", status: state, interruptionReason: suspension, count: 2 }];
           case "pause": state = "paused"; return;
-          case "resume": state = "capturing"; return;
+          case "resume": state = "capturing"; suspension = null; return;
           case "stop": state = "stopped"; return;
           case "start": source = request.source ?? source; recordAudio = request.recordAudio === true; state = "capturing"; return;
           default: return;
@@ -192,7 +194,6 @@ test("translates a leased caption with the actual bundled offline engine", async
 test("defaults to English and persists translation opt-in across reloads", async ({ page }) => {
   await initialize(page);
   await expect(page.locator(".caption-chinese")).toHaveCount(0);
-  await page.getByRole("button", { name: "Caption options" }).click();
   const toggle = page.getByRole("checkbox", { name: "Translate into Chinese (offline)" });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
@@ -200,7 +201,6 @@ test("defaults to English and persists translation opt-in across reloads", async
   await expect(page.locator(".caption-chinese")).toBeVisible();
   await page.reload();
   await expect(page.locator(".caption-chinese")).toBeVisible();
-  await page.getByRole("button", { name: "Caption options" }).click();
   await toggle.click();
   await expect(toggle).not.toBeChecked();
   await expect(page.locator(".caption-chinese")).toHaveCount(0);
@@ -406,4 +406,43 @@ test("keeps the final line visible after wrapping, content resizing and viewport
   await page.locator(".caption-header").evaluate(element => { element.style.paddingBottom = "55px"; });
   await expectAtBottom(page);
   await page.screenshot({ path: "test-results/caption-confirmed-wrapping.png" });
+});
+
+test("screen lock keeps the session paused until explicit resume and shows the interruption in history", async ({ page }) => {
+  await initialize(page);
+  await page.setViewportSize({ width: 680, height: 300 });
+  await page.evaluate(() => (window as unknown as { __suspendCapture: () => void }).__suspendCapture());
+  const resume = page.getByRole("button", { name: "Resume captions", exact: true });
+  await expect(resume).toBeVisible();
+  await expect(page.locator(".caption-state")).toHaveText("Paused");
+  await expect(page.locator(".caption-live-english")).toContainText("The deadline is Friday.");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.screenshot({ path: "test-results/caption-suspended.png" });
+  await page.getByRole("button", { name: "Caption history", exact: true }).click();
+  await expect(page.getByText(/interrupted by screen lock/)).toBeVisible();
+  await page.getByRole("button", { name: "Caption history", exact: true }).click();
+  const changes = () => page.evaluate(() => (window as unknown as { __captionCalls: { action: string }[] })
+    .__captionCalls.map(call => call.action).filter(action => ["start", "stop", "resume"].includes(action)));
+  expect(await changes()).toEqual([]);
+  await resume.click();
+  await expect(page.locator(".caption-state")).toHaveText("Listening");
+  await expect(resume).toHaveCount(0);
+  expect(await changes()).toEqual(["resume"]);
+  await expect(page.locator(".caption-live-english")).toContainText("The deadline is Friday.");
+});
+
+test("shows the Chinese resume action at narrow widths and keeps capture off", async ({ page }) => {
+  await initialize(page);
+  await page.setViewportSize({ width: 380, height: 300 });
+  await page.evaluate(async () => {
+    const modulePath = "/src/shared/settings/userSettings.ts";
+    const { updateUserSettings } = await import(modulePath);
+    await updateUserSettings({ language: "zh-CN", caption: { showChinese: true } });
+    (window as unknown as { __suspendCapture: () => void }).__suspendCapture();
+  });
+  await expect(page.getByRole("button", { name: "继续字幕" })).toBeVisible();
+  await expect(page.getByText(/锁屏、休眠或切换用户时已暂停采集/)).toBeVisible();
+  await expect(page.locator(".caption-chinese")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: "test-results/caption-suspended-zh.png" });
 });

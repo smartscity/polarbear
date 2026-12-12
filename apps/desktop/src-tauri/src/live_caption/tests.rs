@@ -8,6 +8,7 @@ fn service() -> CaptionService {
         database: Mutex::new(Some(db)),
         status: Mutex::new(runtime::Status {
             session_id: Some(id),
+            source: "microphone".into(),
             state: "capturing".into(),
             ..Default::default()
         }),
@@ -22,6 +23,175 @@ fn attach_worker(service: &CaptionService) -> std::sync::mpsc::Sender<Result<(),
         done,
     });
     sender
+}
+
+#[test]
+fn clean_suspension_preserves_text_and_requires_an_explicit_resume_in_the_same_session() {
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    let sender = attach_worker(&service);
+    service.accept_final(&id, 1, 0, 1200, "First").unwrap();
+    service.accept_partial(&id, 2, "Unfinished").unwrap();
+    sender
+        .send(runtime::finish_worker(&service, &id, 0, 7, None))
+        .unwrap();
+    service.accept_final(&id, 2, 1200, 1300, "Late").unwrap();
+    let paused = service.live_snapshot().unwrap();
+    assert_eq!(paused.status.state, "paused");
+    assert_eq!(paused.status.error.as_deref(), Some("systemSuspended"));
+    assert_eq!(paused.status.capture_generation, 0);
+    assert!(paused.status.partial.is_empty());
+    assert_eq!(paused.segments.len(), 1);
+    let row = service.with_store(|db| db.list("", 0)).unwrap().remove(0);
+    assert!(row.ended_at.is_none());
+    assert_eq!(json!(row)["interruptionReason"], "systemSuspended");
+
+    *service.paused_at.lock().unwrap() = Some(Instant::now() - Duration::from_secs(2));
+    let (sender, done) = std::sync::mpsc::channel();
+    service
+        .resume_with(|session, source, offset, generation, record| {
+            assert_eq!(session, id);
+            assert_eq!(source, "microphone");
+            assert!(!record);
+            assert!(offset >= 3200);
+            assert_eq!(generation, 1);
+            Ok(runtime::Run {
+                cancel: Default::default(),
+                done,
+            })
+        })
+        .unwrap();
+    let resumed = service.live_snapshot().unwrap().status;
+    assert_eq!(resumed.state, "starting");
+    assert!(resumed.error.is_none());
+    assert!(service.paused_at.lock().unwrap().is_none());
+    runtime::finish_worker(&service, &id, 0, 7, None).unwrap();
+    service.accept_final(&id, 3, 1400, 1500, "Stale").unwrap();
+    let offset = resumed.elapsed_ms as i64;
+    service
+        .accept_final(&id, 1_000_001, offset, offset + 100, "Second")
+        .unwrap();
+    service
+        .stop_with(false, Duration::ZERO, || sender.send(Ok(())).unwrap())
+        .unwrap();
+    let stopped = service.live_snapshot().unwrap();
+    assert_eq!(stopped.status.state, "stopped");
+    assert_eq!(stopped.segments.len(), 2);
+    assert_eq!(stopped.segments[1].english, "Second");
+    let row = service.with_store(|db| db.list("", 0)).unwrap().remove(0);
+    assert_eq!(row.status, "stopped");
+    assert!(row.ended_at.is_some());
+    assert_eq!(row.interruption_reason.as_deref(), Some("systemSuspended"));
+}
+
+#[test]
+fn explicit_stop_wins_a_suspension_during_worker_drain_and_exit_prevents_resume() {
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    let sender = attach_worker(&service);
+    service.begin_exit();
+    {
+        let _control = service.control.lock().unwrap();
+        service
+            .stop_with(false, Duration::ZERO, || {
+                sender
+                    .send(runtime::finish_worker(&service, &id, 0, 7, None))
+                    .unwrap();
+            })
+            .unwrap();
+    }
+    runtime::finish_worker(&service, &id, 0, 7, None).unwrap();
+    let status = service.live_snapshot().unwrap().status;
+    assert_eq!(status.state, "stopped");
+    assert!(status.error.is_none());
+    assert!(service.paused_at.lock().unwrap().is_none());
+    assert_eq!(
+        service
+            .resume_with(|_, _, _, _, _| unreachable!())
+            .unwrap_err()
+            .code,
+        "caption.invalidRequest"
+    );
+}
+
+#[test]
+fn drain_failures_override_suspension_and_only_safe_reasons_reach_history() {
+    for (code, failure, reason) in [
+        (7, Some("finalizationTimeout"), "finalizationTimeout"),
+        (7, Some("engineProtocol"), "engineProtocol"),
+        (7, Some("storageFailed"), "storageFailed"),
+        (4, None, "deviceLost"),
+        (3, None, "microphoneDenied"),
+    ] {
+        let service = service();
+        let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+        assert_eq!(
+            runtime::finish_worker(&service, &id, 0, code, failure),
+            Err(reason)
+        );
+        assert_eq!(service.live_snapshot().unwrap().status.state, "failed");
+        let row = service.with_store(|db| db.list("", 0)).unwrap().remove(0);
+        assert_eq!(row.interruption_reason.as_deref(), Some(reason));
+        assert!(row.ended_at.is_some());
+    }
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    service.fail_session(&id, "private native detail").unwrap();
+    let row = service.with_store(|db| db.list("", 0)).unwrap().remove(0);
+    assert_eq!(row.interruption_reason.as_deref(), Some("engineFailed"));
+}
+
+#[test]
+fn update_preparation_preserves_active_and_paused_sessions_until_explicit_stop() {
+    let service = service();
+    let sender = attach_worker(&service);
+    for state in ["starting", "capturing"] {
+        service.status.lock().unwrap().state = state.into();
+        assert_eq!(
+            service.prepare_for_update().unwrap_err().code,
+            "caption.sessionActive"
+        );
+        assert!(!service
+            .run
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .cancel
+            .load(Ordering::Acquire));
+    }
+    service
+        .stop_with(true, Duration::ZERO, || sender.send(Ok(())).unwrap())
+        .unwrap();
+    assert_eq!(
+        service.prepare_for_update().unwrap_err().code,
+        "caption.sessionActive"
+    );
+    assert_eq!(service.live_snapshot().unwrap().status.state, "paused");
+    service.stop_serialized().unwrap();
+    service.prepare_for_update().unwrap();
+}
+
+#[test]
+fn translation_prioritizes_the_live_session_and_falls_back_to_history_without_stealing_leases() {
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    service
+        .with_store(|db| {
+            let previous = db.create("system")?;
+            db.append(&previous, 1, 0, 50, "History")?;
+            db.state(&previous, "stopped", 50, true)
+        })
+        .unwrap();
+    service.accept_final(&id, 1, 0, 50, "One").unwrap();
+    service.accept_final(&id, 2, 50, 100, "Two").unwrap();
+    for expected in ["One", "Two", "History"] {
+        assert_eq!(
+            service.claim_translation().unwrap().unwrap().english,
+            expected
+        );
+    }
+    assert!(service.claim_translation().unwrap().is_none());
 }
 
 #[test]
@@ -121,11 +291,22 @@ fn spontaneous_failure_can_be_reaped_without_blocking_the_next_session() {
 }
 
 #[test]
-fn timeout_retains_the_worker_and_a_disconnect_fails_the_pending_session() {
+fn timeout_retains_the_worker_and_a_late_suspension_cannot_revive_the_session() {
     let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
     let sender = attach_worker(&service);
     let error = service.stop_with(false, Duration::ZERO, || {}).unwrap_err();
     assert_eq!(error.code, "caption.finalizationTimeout");
+    runtime::finish_worker(&service, &id, 0, 7, None).unwrap();
+    let status = service.live_snapshot().unwrap().status;
+    assert_eq!(status.state, "failed");
+    assert_eq!(status.error.as_deref(), Some("finalizationTimeout"));
+    assert_eq!(
+        service.with_store(|db| db.list("", 0)).unwrap()[0]
+            .interruption_reason
+            .as_deref(),
+        Some("finalizationTimeout")
+    );
     assert!(service
         .run
         .lock()

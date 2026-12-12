@@ -1,7 +1,10 @@
 .caption-panel { --caption-bg: var(--color-editor-background); --caption-fg: var(--color-text-primary); --caption-muted: var(--color-text-secondary); --caption-line: var(--color-border); display: flex; flex-direction: column; height: 100dvh; overflow: hidden; background: var(--caption-bg); color: var(--caption-fg); font-size: 14px; }
 .caption-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--caption-line); }
 .caption-actions { display: flex; gap: 4px; margin-left: auto; }
-.caption-source-bar { padding: 6px 12px; border-bottom: 1px solid var(--caption-line); }
+.caption-translation-toggle { display: flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; margin-left: auto; }
+.caption-suspended { align-items: center; justify-content: space-between; background: color-mix(in srgb, var(--caption-fg) 5%, transparent); }
+.caption-suspended button { flex: none; }
+.caption-source-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 6px 12px; border-bottom: 1px solid var(--caption-line); }
 .caption-source-select { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .caption-source-select select { flex: 1; max-width: 260px; }
 .caption-transcript .caption-source-hint { font-size: 13px; color: var(--caption-muted); max-width: 60ch; }

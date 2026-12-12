@@ -1,3 +1,5 @@
+import { scheduleUpdateChecks } from "./features/update/automaticChecks";
+import { useUserSettings } from "./shared/settings/useUserSettings";
 import { AppUpdateControl } from "./features/update/AppUpdateControl";
 import { UpdateSession } from "./features/update/updateSession";
 import { tauriUpdatePort } from "./features/update/tauriUpdateAdapter";
@@ -53,7 +55,9 @@ import { useDocumentSession } from "./features/workspace/useDocumentSession";
 export function App() {
   const { t } = useI18n();
   const [updateSession] = useState(() => new UpdateSession(tauriUpdatePort));
+  const { automaticUpdateChecks } = useUserSettings();
   useEffect(() => () => updateSession.dispose(), [updateSession]);
+  useEffect(() => automaticUpdateChecks ? scheduleUpdateChecks(updateSession) : undefined, [automaticUpdateChecks, updateSession]);
   const editorViewRef = useRef<MarkdownEditorView | null>(null);
   const pendingMemorySourceRef = useRef<MemorySourceNavigationTarget | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("live");

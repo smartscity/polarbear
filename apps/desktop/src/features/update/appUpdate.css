@@ -3,6 +3,7 @@
 .about-dialog-with-updates > a { font-size: 14px; overflow-wrap: anywhere; }
 .about-dialog-with-updates .about-copyright { font-size: 13px; margin: 12px 0; }
 .app-update { width: 100%; margin: 18px 0; padding-top: 14px; border-top: 1px solid var(--border-color, #8884); text-align: left; font-size: 13px; }
+.app-update-auto { display: flex; gap: 6px; align-items: center; }
 .app-update p { margin: 8px 0; }
 .app-update-description, .app-update small { font-size: 12px; opacity: .75; }
 .app-update pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow-y: auto; font: inherit; font-size: 12px; }
@@ -12,7 +13,9 @@
 .app-update-error { overflow-wrap: anywhere; font-size: 12px; }
 
 .activity-rail .app-update-trigger { position: relative; border-radius: 50%; flex-shrink: 0; }
-.activity-rail .app-update-trigger.has-update { color: var(--color-accent, #2383e2); background: var(--color-hover-background, #f0f2f5); }
+.activity-rail .app-update-trigger.has-update { color: var(--color-accent, #2383e2); background: color-mix(in srgb, currentColor 10%, transparent); }
+.activity-rail .app-update-trigger.has-update:hover { background: color-mix(in srgb, currentColor 18%, transparent); }
+.activity-rail .app-update-trigger.has-update svg { stroke-width: 2.1; }
 .app-update-trigger:focus-visible { outline: 2px solid var(--color-accent, #2383e2); outline-offset: 2px; }
 .app-update-dot { position: absolute; top: 1px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px var(--color-sidebar-background, #f7f7f7); }
 .activity-rail .app-update-ring { position: absolute; inset: 0; width: 36px; height: 36px; transform: rotate(-90deg); pointer-events: none; }

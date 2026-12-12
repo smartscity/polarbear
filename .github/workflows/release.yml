@@ -21,13 +21,13 @@ on:
         required: false
         type: string
       release_mode:
-        description: "Manual installers, or installers with signed in-app updates"
+        description: "Stable releases require signed updates. Manual installers are for prereleases only."
         required: true
-        default: manual
+        default: signed
         type: choice
         options:
-          - manual
           - signed
+          - manual
   push:
     tags:
       - "v*"
@@ -49,7 +49,7 @@ jobs:
       create_tag: ${{ steps.commit.outputs.create_tag }}
       validation_version: ${{ steps.commit.outputs.validation_version }}
       package_validation: ${{ steps.commit.outputs.tag == '' && inputs.sign_macos_validation == true }}
-      signed_updates: ${{ steps.commit.outputs.tag != '' && inputs.release_mode == 'signed' }}
+      signed_updates: ${{ steps.commit.outputs.signed_updates }}
       sign_macos: ${{ steps.commit.outputs.tag != '' || inputs.sign_macos_validation == true }}
     steps:
       - uses: actions/checkout@v7
@@ -60,6 +60,7 @@ jobs:
         env:
           EXISTING_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
           NEW_TAG: ${{ inputs.new_release_tag }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
           VALIDATION_VERSION: ${{ inputs.validation_version }}
           SIGN_MACOS_VALIDATION: ${{ inputs.sign_macos_validation == true }}
         run: |
@@ -78,6 +79,8 @@ jobs:
               exit 1
             fi
           fi
+          SIGNED_UPDATES=$(RELEASE_TAG="$TAG" node apps/desktop/scripts/app-updates.mjs policy)
+          echo "signed_updates=$SIGNED_UPDATES" >> "$GITHUB_OUTPUT"
           CREATE_TAG=false
           if [[ -n "$NEW_TAG" ]]; then
             if git ls-remote --exit-code --refs origin "refs/tags/$NEW_TAG"; then
@@ -113,21 +116,16 @@ jobs:
             exit 1
           fi
       - name: Check updater signing settings
-        if: inputs.release_mode == 'signed'
+        if: steps.commit.outputs.signed_updates == 'true'
         env:
-          TAGGED_RELEASE: ${{ steps.commit.outputs.tag != '' }}
-          HAS_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY != '' }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
           HAS_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
-          missing=()
-          [[ "$HAS_UPDATER_PUBLIC_KEY" == true ]] || missing+=("TAURI_UPDATER_PUBLIC_KEY (variable)")
-          [[ "$HAS_SIGNING_PRIVATE_KEY" == true ]] || missing+=("TAURI_SIGNING_PRIVATE_KEY (secret)")
-          if (( ${#missing[@]} > 0 )); then
-            printf 'Missing updater signing setting: %s\n' "${missing[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
-            if [[ "$TAGGED_RELEASE" == true ]]; then exit 1; fi
-          else
-            echo 'Both updater signing settings are present.' | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$HAS_SIGNING_PRIVATE_KEY" != true ]]; then
+            echo 'Missing TAURI_SIGNING_PRIVATE_KEY (repository secret)' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
+          node apps/desktop/scripts/app-updates.mjs check-key
 
   quality:
     name: Candidate quality
@@ -280,7 +278,6 @@ jobs:
         if: env.RELEASE_TAG != '' && needs.candidate.outputs.signed_updates == 'true'
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: node apps/desktop/scripts/app-updates.mjs configure
 
       - name: Configure manual installers
@@ -304,8 +301,8 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.candidate.outputs.signed_updates == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.candidate.outputs.signed_updates == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: bash apps/desktop/scripts/build-signed-macos.sh
 
       - name: Build macOS DMG for unsigned branch validation
@@ -348,7 +345,7 @@ jobs:
         run: |
           set -o pipefail
           MOUNT=$(mktemp -d)
-          trap 'hdiutil detach "$MOUNT"; rmdir "$MOUNT"' EXIT
+          trap 'bash apps/desktop/scripts/detach-release-dmg.sh "$MOUNT"' EXIT
           hdiutil attach "$DMG_SOURCE" -mountpoint "$MOUNT" -readonly -nobrowse
           PRODUCT=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').productName")
           if [[ "$SIGNED_MACOS" == true ]]; then
@@ -470,7 +467,7 @@ jobs:
       - name: Verify notarized DMG can be mounted
         run: |
           MOUNT=$(mktemp -d)
-          trap 'hdiutil detach "$MOUNT"; rmdir "$MOUNT"' EXIT
+          trap 'bash apps/desktop/scripts/detach-release-dmg.sh "$MOUNT"' EXIT
           hdiutil attach "$DMG_FILE" -mountpoint "$MOUNT" -readonly -nobrowse
           PRODUCT=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').productName")
           codesign --verify --deep --strict "$MOUNT/$PRODUCT.app"
@@ -493,7 +490,7 @@ jobs:
           TAG="${RELEASE_TAG}"
 
           echo "Uploading $DMG_FILE to release $TAG"
-          NOTES="Polarbear macOS DMG release."
+          NOTES="Signed in-app updates for macOS and Windows. If your current build says updates are not configured, install the DMG or Windows setup file once. Future updates appear at the bottom of the left sidebar."
           if [[ "${{ needs.candidate.outputs.signed_updates }}" != true ]]; then
             NOTES="Manual installation release for macOS and Windows. In-app updates are not enabled in this build. Build evidence: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
@@ -597,7 +594,6 @@ jobs:
         if: needs.candidate.outputs.signed_updates == 'true'
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: node apps/desktop/scripts/app-updates.mjs configure
 
       - name: Configure manual installers
@@ -615,8 +611,8 @@ jobs:
 
       - name: Build Windows NSIS installer
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.candidate.outputs.signed_updates == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.candidate.outputs.signed_updates == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         working-directory: apps/desktop
         run: npx tauri build --bundles nsis
 
@@ -631,8 +627,10 @@ jobs:
           name: updater-windows
           path: dist/updater/
           if-no-files-found: error
+          overwrite: true
 
       - name: Locate and rename Windows installer
+        if: needs.candidate.outputs.signed_updates != 'true'
         shell: pwsh
         run: |
           $nsis = Get-ChildItem -Path . -Recurse -File -Filter *.exe |
@@ -650,6 +648,7 @@ jobs:
           "WINDOWS_NSIS=$renamedNsis" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Upload Windows installer to GitHub Release
+        if: needs.candidate.outputs.signed_updates != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -674,14 +673,20 @@ jobs:
           pattern: updater-*
           merge-multiple: true
           path: dist/updater
-      - name: Validate complete platform manifest
+      - name: Verify both signed packages and build the platform manifest
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: node apps/desktop/scripts/app-updates.mjs merge
       - name: Upload signed packages before advertising the update
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" == true ]]
           gh release upload "$RELEASE_TAG" dist/updater/*.tar.gz dist/updater/*.exe dist/updater/*.sig --clobber
           gh release upload "$RELEASE_TAG" dist/updater/latest.json --clobber
+          release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > draft.json
+          node apps/desktop/scripts/app-updates.mjs verify-draft
 
   publish_release:
     name: Publish verified installers
@@ -711,7 +716,12 @@ jobs:
           if (!release.isDraft) throw new Error('Release must still be a draft');
           const version = process.env.APP_VERSION;
           const required = [`Polarbear_${version}.dmg`, `Polarbear_${version}_x64-setup.exe`];
-          if (process.env.SIGNED_UPDATES === 'true') required.push('latest.json');
+          if (process.env.SIGNED_UPDATES === 'true') {
+            const archive = `Polarbear_${version}_universal.app.tar.gz`;
+            required.push(archive, `${archive}.sig`, `Polarbear_${version}_x64-setup.exe.sig`, 'latest.json');
+          } else if (!version.includes('-')) {
+            throw new Error('Stable releases require signed in-app updates');
+          }
           for (const name of required) {
             const asset = release.assets.find(asset => asset.name === name);
             if (!asset || asset.size <= 0) throw new Error(`Missing or empty release asset: ${name}`);

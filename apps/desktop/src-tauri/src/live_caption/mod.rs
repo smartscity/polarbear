@@ -18,7 +18,7 @@ use tauri::Manager;
 pub type CaptionResult<T> = Result<T, CaptionError>;
 #[derive(Debug, Serialize)]
 pub struct CaptionError {
-    code: String,
+    pub(crate) code: String,
     message: String,
 }
 impl CaptionError {
@@ -48,6 +48,33 @@ struct LiveSnapshot {
 }
 
 impl CaptionService {
+    pub fn prepare_for_update(&self) -> CaptionResult<()> {
+        let _control = self
+            .control
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        if self
+            .status
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?
+            .active()
+        {
+            return Err(CaptionError::new("sessionActive"));
+        }
+        self.stop(false)
+    }
+
+    fn claim_translation(&self) -> CaptionResult<Option<store::Job>> {
+        let current = {
+            let status = self
+                .status
+                .lock()
+                .map_err(|_| CaptionError::new("engineFailed"))?;
+            status.session_id.clone().filter(|_| status.active())
+        };
+        self.with_store(|db| db.claim(current.as_deref()))
+    }
+
     fn live_snapshot(&self) -> CaptionResult<LiveSnapshot> {
         // All final commits acquire status before storage, so the provisional suffix
         // and durable tail cannot describe different sides of the same commit.
@@ -73,9 +100,7 @@ impl CaptionService {
             .status
             .lock()
             .map_err(|_| CaptionError::new("engineFailed"))?;
-        if status.session_id.as_deref() != Some(session)
-            || sequence / 1_000_000 != status.capture_generation
-        {
+        if !status.accepts_events(session, sequence / 1_000_000) {
             return Ok(());
         }
         if sequence > status.final_sequence && sequence >= status.partial_sequence {
@@ -97,9 +122,7 @@ impl CaptionService {
             .status
             .lock()
             .map_err(|_| CaptionError::new("engineFailed"))?;
-        if status.session_id.as_deref() != Some(session)
-            || sequence / 1_000_000 != status.capture_generation
-        {
+        if !status.accepts_events(session, sequence / 1_000_000) {
             return Ok(());
         }
         if sequence <= status.final_sequence {
@@ -110,6 +133,7 @@ impl CaptionService {
             .as_deref()
             .ok_or_else(|| CaptionError::new("engineProtocol"))?;
         self.with_store(|db| db.append(id, sequence, start, end, english))?;
+        status.elapsed_ms = status.elapsed_ms.max(end as u64);
         status.final_sequence = sequence;
         if status.partial_sequence <= sequence {
             status.partial.clear();
@@ -198,11 +222,44 @@ impl CaptionService {
         if status.session_id.as_deref() != Some(session) || !status.active() {
             return Ok(());
         }
+        // Keep native details and free-form errors out of both the UI and history.
+        let code = match code.strip_prefix("caption.").unwrap_or(code) {
+            known @ ("audioBacklog"
+            | "assetsInvalid"
+            | "assetsMissing"
+            | "captureDiscontinuity"
+            | "captureFailed"
+            | "deviceLost"
+            | "engineFailed"
+            | "engineProtocol"
+            | "engineSpawn"
+            | "engineTimeout"
+            | "finalizationTimeout"
+            | "microphoneDenied"
+            | "recordingsUnavailable"
+            | "storageFailed"
+            | "systemAudioDenied"
+            | "unsupportedCpu"
+            | "unsupportedPlatform") => known,
+            _ => "engineFailed",
+        };
         status.state = "failed".into();
         status.error = Some(code.into());
         status.partial.clear();
         status.audio_level = 0;
-        self.with_store(|db| db.state(session, "failed", status.elapsed_ms as i64, true))
+        *self
+            .paused_at
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))? = None;
+        self.with_store(|db| {
+            db.state_with_reason(
+                session,
+                "failed",
+                status.elapsed_ms as i64,
+                true,
+                Some(code),
+            )
+        })
     }
 
     fn stop(&self, pause: bool) -> CaptionResult<()> {
@@ -236,33 +293,54 @@ impl CaptionService {
         if let Some(run) = run {
             run.cancel.store(true, Ordering::Release);
             stop_capture();
-            let result = match run.done.recv_timeout(timeout) {
-                Ok(result) => result,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("engineFailed"),
+            let code = match run.done.recv_timeout(timeout) {
+                Ok(Ok(())) => None,
+                // A worker that failed before Stop was requested already published its error.
+                Ok(Err(code)) => active_session.as_ref().map(|_| code),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some("engineFailed"),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Retain ownership until the old worker actually drains. A late
+                    // suspension must not make this failed Stop resumable.
                     *self
                         .run
                         .lock()
                         .map_err(|_| CaptionError::new("engineFailed"))? = Some(run);
-                    return Err(CaptionError::new("finalizationTimeout"));
+                    Some("finalizationTimeout")
                 }
             };
-            if let (Some(session), Err(code)) = (active_session, result) {
-                self.fail_session(&session, code)?;
+            if let Some(code) = code {
+                if let Some(session) = active_session {
+                    self.fail_session(&session, code)?;
+                }
                 return Err(CaptionError::new(code));
             }
         }
+        self.finish_stop(pause, None)
+    }
+
+    // Stop can hold control while waiting for the worker. The worker must only
+    // take the snapshot/storage locks, and only after its capture resources are gone.
+    fn finish_stop(&self, pause: bool, suspension: Option<(&str, i64)>) -> CaptionResult<()> {
         let mut status = self
             .status
             .lock()
             .map_err(|_| CaptionError::new("engineFailed"))?;
+        if suspension
+            .is_some_and(|(session, generation)| !status.accepts_events(session, generation))
+        {
+            return Ok(());
+        }
         if !status.active() || (pause && status.state == "paused") {
             return Ok(());
         }
         if let Some(id) = status.session_id.as_ref() {
             let state = if pause { "paused" } else { "stopped" };
-            self.with_store(|db| db.state(id, state, status.elapsed_ms as i64, !pause))?;
+            let reason = suspension.map(|_| "systemSuspended");
+            self.with_store(|db| {
+                db.state_with_reason(id, state, status.elapsed_ms as i64, !pause, reason)
+            })?;
             status.state = state.into();
+            status.error = reason.map(str::to_owned);
             status.partial.clear();
             status.audio_level = 0;
         }
@@ -270,6 +348,57 @@ impl CaptionService {
             .paused_at
             .lock()
             .map_err(|_| CaptionError::new("engineFailed"))? = pause.then(Instant::now);
+        Ok(())
+    }
+
+    fn resume_with(
+        &self,
+        launch: impl FnOnce(String, String, u64, i64, bool) -> CaptionResult<runtime::Run>,
+    ) -> CaptionResult<()> {
+        let _control = self
+            .control
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        if self.exiting.load(Ordering::Acquire) || status.state != "paused" {
+            return Err(CaptionError::new("invalidRequest"));
+        }
+        let id = status
+            .session_id
+            .clone()
+            .ok_or_else(|| CaptionError::new("invalidRequest"))?;
+        let mut generation = self
+            .generation
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        *generation += 1;
+        let mut paused_at = self
+            .paused_at
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        let pause_duration = paused_at
+            .as_ref()
+            .map_or(0, |time| time.elapsed().as_millis() as u64);
+        let offset = status.elapsed_ms.saturating_add(pause_duration);
+        let run = launch(
+            id,
+            status.source.clone(),
+            offset,
+            *generation,
+            status.record_audio,
+        )?;
+        *paused_at = None;
+        status.capture_generation = *generation;
+        status.elapsed_ms = offset;
+        status.state = "starting".into();
+        status.error = None;
+        *self
+            .run
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))? = Some(run);
         Ok(())
     }
 }
@@ -490,12 +619,7 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
                         .map_err(|_| CaptionError::new("engineFailed"))? = Some(run);
                 }
                 Err(error) => {
-                    service.with_store(|db| db.state(&id, "failed", 0, true))?;
-                    service
-                        .status
-                        .lock()
-                        .map_err(|_| CaptionError::new("engineFailed"))?
-                        .state = "failed".into();
+                    service.fail_session(&id, &error.code)?;
                     return Err(error);
                 }
             }
@@ -510,47 +634,9 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
             Ok(Value::Null)
         }
         Request::Resume => {
-            let _control = service
-                .control
-                .lock()
-                .map_err(|_| CaptionError::new("engineFailed"))?;
-            let mut status = service
-                .status
-                .lock()
-                .map_err(|_| CaptionError::new("engineFailed"))?;
-            if service.exiting.load(Ordering::Acquire) || status.state != "paused" {
-                return Err(CaptionError::new("invalidRequest"));
-            }
-            let id = status
-                .session_id
-                .clone()
-                .ok_or_else(|| CaptionError::new("invalidRequest"))?;
-            let mut generation = service
-                .generation
-                .lock()
-                .map_err(|_| CaptionError::new("engineFailed"))?;
-            *generation += 1;
-            let pause_duration = service
-                .paused_at
-                .lock()
-                .map_err(|_| CaptionError::new("engineFailed"))?
-                .as_ref()
-                .map_or(0, |time| time.elapsed().as_millis() as u64);
-            let run = runtime::launch(
-                app.clone(),
-                id,
-                status.source.clone(),
-                status.elapsed_ms.saturating_add(pause_duration),
-                *generation,
-                status.record_audio,
-            )?;
-            status.capture_generation = *generation;
-            status.state = "starting".into();
-            status.error = None;
-            *service
-                .run
-                .lock()
-                .map_err(|_| CaptionError::new("engineFailed"))? = Some(run);
+            service.resume_with(|id, source, offset, generation, record_audio| {
+                runtime::launch(app.clone(), id, source, offset, generation, record_audio)
+            })?;
             Ok(Value::Null)
         }
         Request::List { query, offset } => {
@@ -575,7 +661,7 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
             db.retry(&id)?;
             Ok(Value::Null)
         }),
-        Request::Claim => service.with_store(|db| Ok(json!(db.claim()?))),
+        Request::Claim => Ok(json!(service.claim_translation()?)),
         Request::Complete { id, lease, chinese } => service.with_store(|db| {
             db.complete(id, &lease, chinese.as_deref())?;
             Ok(Value::Null)

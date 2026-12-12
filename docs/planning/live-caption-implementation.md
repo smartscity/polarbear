@@ -94,6 +94,25 @@ Active and paused sessions cannot be deleted. Deleting the current ended session
 clears its live reference only after SQLite succeeds, so a later start or update
 can proceed. These transitions still require native OS acceptance.
 
+### Lock, sleep and recovery (2026-12-13)
+
+Screen lock, a sleeping display or Mac, and switching away from the user session
+all signal capture status 7. The callback closes audio admission. After draining
+accepted frames and tearing down the helper, a successful suspension changes the
+session to **Paused**. The panel explains the interruption. Only **Resume captions**
+or the explicit pause/resume command starts a new capture generation in that session.
+Unlock, wake and repeated Start never reopen the microphone. The paused interval
+is excluded from recording. The resume offset advances by the measured pause.
+A drain timeout, broken pipe or decoder failure remains a failure.
+
+History stores a bounded reason code alongside the corresponding interval in
+the same transaction. The latest reason remains visible after Stop. Earlier v2
+records have no reason to recover. The panel now shows translation opt-in beside
+the audio source. While enabled, the translator tries unleased segments from the
+active session before working through older history. A pending segment alone
+does not identify a capture failure. An application update waits for the user to
+end any active or paused session before attempting installation.
+
 ## Assets and reproducibility
 
 Pinned provenance lives in `src-tauri/resources/caption/manifest.json`:

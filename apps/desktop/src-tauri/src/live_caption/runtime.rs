@@ -17,6 +17,7 @@ use tauri::{Emitter, Manager};
 
 const AUDIO_QUEUE_FRAMES: usize = 312;
 const MAX_FRAME_SAMPLES: usize = 512;
+const SYSTEM_SUSPENDED: i32 = 7;
 const AUDIO_QUEUE_FULL: i32 = 9;
 const ENGINE_PIPE_CLOSED: i32 = 10;
 const AUDIO_DISCONTINUITY: i32 = 11;
@@ -165,6 +166,12 @@ impl Status {
     pub(super) fn active(&self) -> bool {
         matches!(self.state.as_str(), "starting" | "capturing" | "paused")
     }
+
+    pub(super) fn accepts_events(&self, session: &str, generation: i64) -> bool {
+        self.session_id.as_deref() == Some(session)
+            && self.capture_generation == generation
+            && matches!(self.state.as_str(), "starting" | "capturing")
+    }
 }
 
 pub struct Run {
@@ -196,6 +203,40 @@ fn engine_failure_code(code: Option<&str>) -> &'static str {
         Some("engineFailed") => "engineFailed",
         _ => "engineProtocol",
     }
+}
+
+fn capture_failure(code: i32) -> Option<&'static str> {
+    match code {
+        0 | SYSTEM_SUSPENDED => None,
+        3 => Some("microphoneDenied"),
+        4 => Some("deviceLost"),
+        6 => Some("unsupportedPlatform"),
+        8 => Some("systemAudioDenied"),
+        AUDIO_QUEUE_FULL => Some("audioBacklog"),
+        ENGINE_PIPE_CLOSED => Some("engineFailed"),
+        AUDIO_DISCONTINUITY => Some("captureDiscontinuity"),
+        _ => Some("captureFailed"),
+    }
+}
+
+pub(super) fn finish_worker(
+    service: &super::CaptionService,
+    session: &str,
+    generation: i64,
+    capture_code: i32,
+    failure: Option<&'static str>,
+) -> Result<(), &'static str> {
+    let result = match failure.or_else(|| capture_failure(capture_code)) {
+        Some(code) => Err(code),
+        None if capture_code == SYSTEM_SUSPENDED => service
+            .finish_stop(true, Some((session, generation)))
+            .map_err(|_| "storageFailed"),
+        None => Ok(()),
+    };
+    if let Err(code) = result {
+        let _ = service.fail_session(session, code);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -392,9 +433,11 @@ pub fn launch(
     }
     let writer = std::thread::spawn(move || {
         // Stop closes the sender. Finish the admitted prefix before closing stdin.
-        if drain_capture(receiver, &mut input, recording).is_err() {
+        let result = drain_capture(receiver, &mut input, recording);
+        if result.is_err() {
             record_capture_failure(&CAPTURE_ERROR, ENGINE_PIPE_CLOSED);
         }
+        result
     });
     let reader = std::thread::spawn(move || {
         let mut output = BufReader::new(output);
@@ -426,18 +469,11 @@ pub fn launch(
         let mut capture_offset = offset;
         let mut failure = None;
         loop {
-            if CAPTURE_ERROR.load(Ordering::Acquire) != 0 {
-                failure.get_or_insert(match CAPTURE_ERROR.load(Ordering::Acquire) {
-                    3 => "microphoneDenied",
-                    4 => "deviceLost",
-                    6 => "unsupportedPlatform",
-                    7 => "systemSuspended",
-                    8 => "systemAudioDenied",
-                    AUDIO_QUEUE_FULL => "audioBacklog",
-                    ENGINE_PIPE_CLOSED => "engineFailed",
-                    AUDIO_DISCONTINUITY => "captureDiscontinuity",
-                    _ => "captureFailed",
-                });
+            let capture_code = CAPTURE_ERROR.load(Ordering::Acquire);
+            if capture_code != 0 {
+                // A lock/sleep signal requests a drain. A subsequent timeout,
+                // broken pipe or decoder failure must still fail that drain.
+                failure = failure.or_else(|| capture_failure(capture_code));
                 worker_cancel.store(true, Ordering::Release);
             }
             if !ready && started.elapsed() > Duration::from_secs(60) {
@@ -546,7 +582,9 @@ pub fn launch(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Ok(mut status) = app.state::<super::CaptionService>().status.lock() {
-                status.elapsed_ms = offset + started.elapsed().as_millis() as u64;
+                status.elapsed_ms = status
+                    .elapsed_ms
+                    .max(offset + started.elapsed().as_millis() as u64);
                 status.audio_level = AUDIO_LEVEL.load(Ordering::Relaxed);
                 status.recording_failed = RECORDING_FAILED.load(Ordering::Acquire);
                 if CAPTURE_READY.load(Ordering::Acquire) && status.state == "starting" {
@@ -576,21 +614,31 @@ pub fn launch(
         let _ = child.kill();
         let _ = child.wait();
         drop(events);
-        let _ = writer.join();
-        let _ = reader.join();
-        if let Ok(mut status) = app.state::<super::CaptionService>().status.lock() {
+        let written = writer.join();
+        let read = reader.join();
+        if !matches!(written, Ok(Ok(()))) || read.is_err() {
+            failure.get_or_insert("engineFailed");
+        }
+        // EngineProcess::drop stops the global Swift capture. Complete it before
+        // publishing a resumable state, so it cannot stop the next generation.
+        drop(child);
+        let service = app.state::<super::CaptionService>();
+        if let Ok(mut status) = service.status.lock() {
+            status.elapsed_ms = status
+                .elapsed_ms
+                .max(offset + started.elapsed().as_millis() as u64);
             status.recording_failed = RECORDING_FAILED.load(Ordering::Acquire);
         }
-        let result = if let Some(code) = failure {
-            let _ = app
-                .state::<super::CaptionService>()
-                .fail_session(&session, code);
+        let result = finish_worker(
+            &service,
+            &session,
+            generation,
+            CAPTURE_ERROR.load(Ordering::Acquire),
+            failure,
+        );
+        if let Err(code) = result {
             let _ = app.emit("polarbear-caption-error", code);
-            Err(code)
-        } else {
-            Ok(())
-        };
-        drop(child);
+        }
         let _ = done_sender.send(result);
     });
     Ok(Run { cancel, done })

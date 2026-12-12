@@ -54,7 +54,7 @@ export function AboutPolarbearDialog({ onClose, updateSession, updateGuard }: Ab
         >
           {PRODUCT_CONFIG.repositoryUrl}
         </a>
-        <AppUpdatePanel session={updateSession} guard={updateGuard} />
+        <AppUpdatePanel about session={updateSession} guard={updateGuard} />
         <p className="about-copyright">
           {PRODUCT_CONFIG.copyright}
         </p>

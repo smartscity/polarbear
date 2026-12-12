@@ -3,7 +3,7 @@ import { invokeTauri } from "../../shared/tauri/invokeTauri";
 
 export type CaptionSource = "system" | "microphone";
 export type CaptionStatus = { sessionId: string | null; state: string; source: string; partial: string; error: string | null; elapsedMs: number; audioLevel: number; viewRevision: number; historyRequested: boolean; recordAudio?: boolean; recordingFailed?: boolean };
-export type CaptionSession = { id: string; title: string; place: string; startedAt: number; endedAt: number | null; source: string; status: string; count: number; timeZone: string };
+export type CaptionSession = { id: string; title: string; place: string; startedAt: number; endedAt: number | null; source: string; status: string; interruptionReason?: string | null; count: number; timeZone: string };
 export type CaptionSegment = { id: number; sessionId: string; startMs: number; endMs: number; english: string; chinese: string | null; translationStatus: string };
 export type TranslationJob = { id: number; lease: string; english: string };
 

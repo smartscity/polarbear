@@ -28,6 +28,50 @@ P2 covers remaining reliability, performance and tooling defects.
 | CAP-03 | P2 | Cancelling a main-window close could already have interrupted audio. | [Window lifecycle](../../apps/desktop/src-tauri/src/main.rs) requests a document decision first. Only accepted exit or closing the caption window stops capture. The translator window does neither. | Fixed locally |
 | ARCH-01 | P2 | The import graph missed six reader-core references because the root and subpath were mapped incorrectly. | [Dependency audit](../../apps/desktop/scripts/architecture-graph.mjs) resolves workspace exports through TypeScript and reports unresolved internal targets. Checks cover runtime cycles, type-only imports and missing exports. | Fixed locally |
 
+## Desktop update and caption follow-up
+
+Reviewed 2026-12-13 against the v0.10.21 release commit `aa635dc`. Both
+v0.10.20 and v0.10.21 were distributed as manual installers. The changes below
+are separate from those published builds.
+
+| ID | Impact and evidence | Fix and acceptance condition | Status |
+| --- | --- | --- | --- |
+| UPD-01 | P1. The rail depended on a manual About check. No notice appeared at startup. | [Scheduled discovery](../../apps/desktop/src/features/update/automaticChecks.ts) checks only the configured channel. A newer release shows a download button above Feedback. Current, offline, failed check and unconfigured cases show no false offer. Opt-out survives reload. | Fixed locally |
+| UPD-02 | P1. The rail opened a dialog without starting the update. | [One-click flow](../../apps/desktop/src/features/update/updateSession.ts) downloads, verifies and requests guarded installation and restart. Deferring, cancelling, failed saves, failed signatures and active captions block the appropriate step. | Fixed locally. Public upgrade pending |
+| UPD-03 | P1. Manual stable builds had no updater trust key or manifest. | [Release gate](../../.github/workflows/release.yml) requires a pinned key, authenticated package versions and both signed artifacts. Verify the three platform entries, draft hashes and public downloads. Existing manual versions require one new installer. | Gate tested locally. Production signing and publication pending |
+| CAP-04 | P1. Lock, sleep or a user switch ended capture as a failure. A later Stop could hide the reason in old builds. | [Native worker](../../apps/desktop/src-tauri/src/live_caption/runtime.rs) drains before publishing Paused. Resume is explicit, keeps the same transcript and rejects stale speech. History records the latest interruption. Genuine drain failures still fail. | Fixed locally. Physical lock and wake pending |
+| CAP-05 | P2. Translation opt-in was hidden in the options panel. Queued history could delay live Chinese output. | [Live Caption](../../apps/desktop/src/features/caption/CaptionPanel.tsx) displays the opt-in beside the source. The translator prioritizes current-session work without stealing outstanding leases. | Fixed locally |
+
+### Follow-up verification
+
+- 436 desktop unit tests and 62 Node tests passed. Type checking, lint,
+  the production frontend build, Rust formatting and Clippy with all targets
+  and features passed. The existing
+  large-chunk advisory remains.
+- 173 Rust tests passed on macOS Intel, with six ignored. The caption tests
+  simulate the system suspension signal and exercise real SQLite transactions.
+  They include stale completions, pause versus Stop, drain failure, queue order
+  and update preparation during an active or paused session.
+- 36 Chromium cases in [updates](../../apps/desktop/tests/browser/app-updates.spec.ts),
+  [captions](../../apps/desktop/tests/browser/caption.spec.ts) and the caption shortcut
+  passed. A targeted WebKit run passed 19 cases. IPC is simulated in these
+  browser suites. One Chromium case runs the bundled offline translator.
+- A separate [Polarbear macOS WebView run](evidence/2026-12-13/updater-macos-webview.json)
+  used the candidate frontend and app update commands, isolated app identity
+  and home, a local HTTP endpoint and a disposable signing key. The harness
+  clicked the bottom-left button once. The package replaced the application
+  and a new process started at 1.0.1. The second check made no offer.
+  A corrupted package failed before install preparation and left 1.0.0 intact.
+  The test harness disabled unrelated integrations and omitted the model
+  payloads. Both versions were test fixtures, independent of public releases.
+- An isolated macOS Tauri 2.13.0 fixture with updater 2.14.1 rejected a
+  corrupted package without changing the executable. A correctly signed 1.0.1
+  archive replaced 1.0.0. The new process reported its version and no further
+  update. The test used localhost, a disposable key and ad hoc code signing.
+- [Channel operation and acceptance](app-updates.md) covers first installation
+  and the remaining production checks. No production key, recording, transcript
+  or personal runtime log belongs in this register.
+
 ## User decisions and limits
 
 - [Recovery](../refactoring/file-save-safety.md#draft-recovery) operates on the
