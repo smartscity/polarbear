@@ -1,0 +1,68 @@
+{
+  "tag": "v0.10.22",
+  "sha": "354188f69feaf2c7271f458b3f60940c90cc733c",
+  "published": "2026-12-12T18:34:59Z",
+  "publicKeyDigest": "15afc0643af317c00371120b5d187e4da42e24df080f41db34190a7cf6edcb0c",
+  "manifestURL": "https://github.com/smartscity/polarbear/releases/latest/download/latest.json",
+  "assets": [
+    {
+      "file": "latest.json",
+      "digest": "sha256:17dcbe73609c9d5dd4d1ba9731917a0c8e51e5bef59791377e3f42aeabc37211",
+      "size": 1939,
+      "http": "200"
+    },
+    {
+      "file": "Polarbear_0.10.22_universal.app.tar.gz.sig",
+      "digest": "sha256:2d433a360e1c12235eec259afd95cde1f80ac53a941fabe75924078638d0644b",
+      "size": 429,
+      "http": "200"
+    },
+    {
+      "file": "Polarbear_0.10.22_x64-setup.exe.sig",
+      "digest": "sha256:94d4920a01ace2f8b89a9c50d822114776055ddc55d6c85aab31e86305ea23f5",
+      "size": 445,
+      "http": "200"
+    },
+    {
+      "file": "Polarbear_0.10.22_universal.app.tar.gz",
+      "digest": "sha256:8c6d857623c2c82b4cc8b45ea4231aa9a59949b96bca980dffe9c3201ef6d99b",
+      "size": 154421764,
+      "http": "200",
+      "verifiedSignedVersion": "0.10.22"
+    },
+    {
+      "file": "Polarbear_0.10.22_x64-setup.exe",
+      "digest": "sha256:a2563278b8823e2f8f49d35ad7614185738eae2a00f6dafea58dcd21f396a30d",
+      "size": 45309876,
+      "http": "200",
+      "verifiedSignedVersion": "0.10.22"
+    },
+    {
+      "file": "Polarbear_0.10.22.dmg",
+      "digest": "sha256:4b2fa1ad1d0eaf0f36ba9c3667fd37456e2e8937870cf7e376a0e5c6ed7d871f",
+      "size": 154655944,
+      "http": "200"
+    }
+  ],
+  "platforms": [
+    "darwin-aarch64",
+    "darwin-x86_64",
+    "windows-x86_64"
+  ],
+  "verifiedAt": "2026-12-12T18:39:27.582Z",
+  "release": "https://github.com/smartscity/polarbear/releases/tag/v0.10.22",
+  "workflow": "https://github.com/smartscity/polarbear/actions/runs/49003572203",
+  "macOS": {
+    "dmgIntegrity": "passed",
+    "codesign": "passed for DMG and both app bundles",
+    "stapler": "passed for DMG and both app bundles",
+    "bundleVersion": "0.10.22",
+    "appAndCaptionArchitectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "executableSha256InBothPackages": "f0473d3c46f720725bd54614f1dfb3c80c3d5af04b3527bb4c3ecd88bf127533",
+    "pinnedPublicKeyAndEndpointPresent": true
+  },
+  "limits": "Download and artifact verification only. No installed-user upgrade, Windows execution or physical lock and wake."
+}

@@ -31,16 +31,32 @@ P2 covers remaining reliability, performance and tooling defects.
 ## Desktop update and caption follow-up
 
 Reviewed 2026-12-13 against the v0.10.21 release commit `aa635dc`. Both
-v0.10.20 and v0.10.21 were distributed as manual installers. The changes below
-are separate from those published builds.
+v0.10.20 and v0.10.21 were distributed as manual installers. [v0.10.22](https://github.com/smartscity/polarbear/releases/tag/v0.10.22)
+is the first stable signed updater release. Users on either earlier version
+need to install this release once. The installed app only offers an update
+when it detects a newer release.
 
 | ID | Impact and evidence | Fix and acceptance condition | Status |
 | --- | --- | --- | --- |
-| UPD-01 | P1. The rail depended on a manual About check. No notice appeared at startup. | [Scheduled discovery](../../apps/desktop/src/features/update/automaticChecks.ts) checks only the configured channel. A newer release shows a download button above Feedback. Current, offline, failed check and unconfigured cases show no false offer. Opt-out survives reload. | Fixed locally |
-| UPD-02 | P1. The rail opened a dialog without starting the update. | [One-click flow](../../apps/desktop/src/features/update/updateSession.ts) downloads, verifies and requests guarded installation and restart. Deferring, cancelling, failed saves, failed signatures and active captions block the appropriate step. | Fixed locally. Public upgrade pending |
-| UPD-03 | P1. Manual stable builds had no updater trust key or manifest. | [Release gate](../../.github/workflows/release.yml) requires a pinned key, authenticated package versions and both signed artifacts. Verify the three platform entries, draft hashes and public downloads. Existing manual versions require one new installer. | [Production key pinned](../../apps/desktop/scripts/updater-key.sha256) and Actions signing configured. First public signed build pending |
-| CAP-04 | P1. Lock, sleep or a user switch ended capture as a failure. A later Stop could hide the reason in old builds. | [Native worker](../../apps/desktop/src-tauri/src/live_caption/runtime.rs) drains before publishing Paused. Resume is explicit, keeps the same transcript and rejects stale speech. History records the latest interruption. Genuine drain failures still fail. | Fixed locally. Physical lock and wake pending |
-| CAP-05 | P2. Translation opt-in was hidden in the options panel. Queued history could delay live Chinese output. | [Live Caption](../../apps/desktop/src/features/caption/CaptionPanel.tsx) displays the opt-in beside the source. The translator prioritizes current-session work without stealing outstanding leases. | Fixed locally |
+| UPD-01 | P1. The rail depended on a manual About check. No notice appeared at startup. | [Scheduled discovery](../../apps/desktop/src/features/update/automaticChecks.ts) checks only the configured channel. A newer release shows a download button above Feedback. Current, offline, failed check and unconfigured cases show no false offer. Opt-out survives reload. | Released in v0.10.22 |
+| UPD-02 | P1. The rail opened a dialog without starting the update. | [One-click flow](../../apps/desktop/src/features/update/updateSession.ts) downloads, verifies and requests guarded installation and restart. Deferring, cancelling, failed saves, failed signatures and active captions block the appropriate step. | Released in v0.10.22. Upgrade to a later public build pending |
+| UPD-03 | P1. Manual stable builds had no updater trust key or manifest. | [Release gate](../../.github/workflows/release.yml) requires a pinned key, authenticated package versions and both signed artifacts. Verify the three platform entries, draft hashes and public downloads. Existing manual versions require one new installer. | Released in v0.10.22. Public assets and signatures verified |
+| CAP-04 | P1. Lock, sleep or a user switch ended capture as a failure. A later Stop could hide the reason in old builds. | [Native worker](../../apps/desktop/src-tauri/src/live_caption/runtime.rs) drains before publishing Paused. Resume is explicit, keeps the same transcript and rejects stale speech. History records the latest interruption. Genuine drain failures still fail. | Released in v0.10.22. Physical lock and wake pending |
+| CAP-05 | P2. Translation opt-in was hidden in the options panel. Queued history could delay live Chinese output. | [Live Caption](../../apps/desktop/src/features/caption/CaptionPanel.tsx) displays the opt-in beside the source. The translator prioritizes current-session work without stealing outstanding leases. | Released in v0.10.22 |
+
+### Public release verification
+
+The [release workflow](https://github.com/smartscity/polarbear/actions/runs/49003572203)
+published commit `354188f69feaf2c7271f458b3f60940c90cc733c`. On 2026-12-13
+UTC+08:00, an unauthenticated client downloaded the six public assets. All
+digests matched GitHub. Both updater signatures authenticated version 0.10.22.
+The stable manifest advertised both Mac architectures and Windows x64.
+
+The [verification record](evidence/2026-12-13/release-v0.10.22.json) includes
+asset sizes and hashes. The DMG and both macOS app bundles passed code signing
+and stapled ticket checks. The two universal executables matched byte for byte
+and contained the pinned public key and stable endpoint. Windows installation,
+an upgrade between public builds and physical lock and wake remain unverified.
 
 ### Follow-up verification
 
