@@ -502,8 +502,9 @@ pause first and require explicit resume; already captured source labels stay int
 Stop or Close immediately stops acquisition, finalizes buffered speech within a
 bounded deadline, commits text and ends the session. No hidden continued listening.
 Esc dismisses menus, not the whole capture session. Closing the panel does not close
-or save the Markdown editor. Closing the main document window cannot silently leave
-capture alive: the native session is stopped before that window is destroyed.
+or save the Markdown editor. A main-window close request runs the document quit
+flow first. Cancellation or a failed save leaves capture running. Once the app
+accepts quit, native shutdown stops capture.
 App quit, screen lock, sleep, permission revocation, panel crash and capture-device
 loss stop/pause acquisition; wake/unlock never auto-resumes.
 

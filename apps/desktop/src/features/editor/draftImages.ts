@@ -1,3 +1,4 @@
+import { randomId } from "../../shared/platform/randomId";
 export const DRAFT_IMAGE_PREFIX = "polarbear-draft-image:";
 
 export type ClipboardImage = { extension: string; blob: Blob };
@@ -7,7 +8,7 @@ const images = new Map<string, DraftImage>();
 
 /** Keep draft Markdown short and own object URLs for the lifetime of the tab. */
 export function registerDraftImage(documentId: string, image: ClipboardImage): string {
-  const source = DRAFT_IMAGE_PREFIX + crypto.randomUUID();
+  const source = DRAFT_IMAGE_PREFIX + randomId();
   images.set(source, { ...image, owners: new Set([documentId]), url: URL.createObjectURL(image.blob) });
   return source;
 }
@@ -36,4 +37,11 @@ export function releaseDraftImages(documentId: string): void {
     URL.revokeObjectURL(image.url);
     images.delete(source);
   }
+}
+
+/** Persist image data, never temporary URLs or the tab ownership registry. */
+export function snapshotDraftImages(content: string) {
+  if (!content.includes(DRAFT_IMAGE_PREFIX)) return [];
+  return Array.from(images, ([source, { extension, blob }]) => ({ source, extension, blob }))
+    .filter(({ source }) => content.includes(source));
 }

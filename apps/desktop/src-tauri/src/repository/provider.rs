@@ -1,13 +1,13 @@
 use super::{
     model::{RepositoryBindingDto, RepositoryInfoDto},
-    policy::{content_digest, github_content_url, relative_sync_path, remote_path_for},
-    progress::emit_repository_sync_progress,
+    policy::{github_content_url, relative_sync_path, remote_path_for},
     response_limits::{self, EnumerationBudget},
+    scope::SyncScope,
 };
-use crate::repository_identity::{normalize_repository_provider, repository_token};
+use crate::repository_identity::{repository_token, RepositoryAccountDto};
 use reqwest::blocking::Client;
 use serde::Deserialize;
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct GithubUserResponse {
@@ -173,6 +173,7 @@ pub(super) fn github_api_error(response: reqwest::blocking::Response, operation:
 pub(super) fn gitlab_client(token: &str) -> Result<Client, String> {
     Client::builder()
         .user_agent("Polarbear")
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .default_headers({
@@ -240,21 +241,39 @@ pub(super) fn gitlab_branch_head_sha(
     Ok(gitlab_get::<GitlabBranchResponse>(client, &url)?.commit.id)
 }
 
-pub(super) fn provider_branch_head_sha(
+/// Reuse one HTTP client per operation, and only for the connected host.
+pub(super) fn provider_client(
     app: &tauri::AppHandle,
+    account: &RepositoryAccountDto,
+    binding: &RepositoryBindingDto,
+) -> Result<Client, String> {
+    validate_destination(account, binding)?;
+    let token = repository_token(app, &binding.provider)?;
+    if binding.provider == "gitlab" {
+        gitlab_client(&token)
+    } else {
+        github_client(&token)
+    }
+}
+
+pub(super) fn validate_destination(
+    account: &RepositoryAccountDto,
+    binding: &RepositoryBindingDto,
+) -> Result<(), String> {
+    if binding.provider != account.provider || binding.base_url != account.base_url {
+        return Err("Reconnect the repository account for this workspace.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn provider_branch_head_sha(
+    client: &Client,
     binding: &RepositoryBindingDto,
 ) -> Result<String, String> {
-    match normalize_repository_provider(&binding.provider)?.as_str() {
-        "gitlab" => {
-            let token = repository_token(app, "gitlab")?;
-            let client = gitlab_client(&token)?;
-            gitlab_branch_head_sha(&client, binding)
-        }
-        _ => {
-            let token = repository_token(app, "github")?;
-            let client = github_client(&token)?;
-            branch_head_sha(&client, binding)
-        }
+    if binding.provider == "gitlab" {
+        gitlab_branch_head_sha(client, binding)
+    } else {
+        branch_head_sha(client, binding)
     }
 }
 
@@ -358,32 +377,17 @@ pub(super) fn github_download_content(
     response_limits::bytes(response, response_limits::FILE_BYTES)
 }
 
-pub(super) fn github_remote_files(
-    app: &tauri::AppHandle,
-    client: &Client,
+pub(super) fn github_remote_paths(
+    tree: GithubTreeResponse,
     binding: &RepositoryBindingDto,
-) -> Result<BTreeMap<String, String>, String> {
-    emit_repository_sync_progress(
-        app,
-        "remote-tree",
-        "Fetching the GitHub repository tree...",
-        None,
-        None,
-    );
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
-        binding.owner,
-        binding.repo,
-        urlencoding::encode(&binding.branch)
-    );
-    let tree = github_get::<GithubTreeResponse>(client, &url)?;
+    scope: &SyncScope,
+) -> Result<Vec<(String, Option<u64>)>, String> {
     EnumerationBudget::default().admit_entries(tree.tree.len())?;
     if tree.truncated {
         return Err(
             "GitHub returned an incomplete tree; sync stopped without deleting files.".into(),
         );
     }
-    let mut files = BTreeMap::new();
     let mut remote_paths = Vec::new();
 
     for item in tree.tree {
@@ -392,38 +396,26 @@ pub(super) fn github_remote_files(
         }
 
         if let Some(relative_path) = relative_sync_path(binding, &item.path) {
+            if !scope.includes(&relative_path) {
+                continue;
+            }
             let size = item
                 .size
                 .ok_or("GitHub tree omitted a blob size; sync stopped.")?;
             if size > response_limits::FILE_BYTES as u64 {
                 return Err("GitHub file exceeds the 64 MiB size limit; sync stopped.".into());
             }
-            remote_paths.push((relative_path, size));
+            remote_paths.push((relative_path, Some(size)));
         }
     }
 
-    let remote_total = remote_paths.len();
-    for (remote_index, (relative_path, expected_size)) in remote_paths.into_iter().enumerate() {
-        emit_repository_sync_progress(
-            app,
-            "remote-content",
-            format!("Reading remote file: {relative_path}"),
-            Some(remote_index + 1),
-            Some(remote_total),
-        );
-        let content = github_download_file(client, binding, &relative_path)?;
-        if content.len() as u64 != expected_size {
-            return Err("GitHub content length differs from the frozen tree; sync stopped.".into());
-        }
-        files.insert(relative_path, content_digest(&content));
-    }
-
-    Ok(files)
+    Ok(remote_paths)
 }
 
 pub(super) fn gitlab_remote_file_paths(
     client: &Client,
     binding: &RepositoryBindingDto,
+    scope: &SyncScope,
 ) -> Result<Vec<String>, String> {
     let mut page = 1;
     let mut paths = Vec::new();
@@ -462,7 +454,9 @@ pub(super) fn gitlab_remote_file_paths(
                 continue;
             }
             if let Some(relative_path) = relative_sync_path(binding, &item.path) {
-                paths.push(relative_path);
+                if scope.includes(&relative_path) {
+                    paths.push(relative_path);
+                }
             }
         }
 
@@ -496,61 +490,47 @@ pub(super) fn gitlab_download_file(
     response_limits::bytes(response, response_limits::FILE_BYTES)
 }
 
-pub(super) fn gitlab_remote_files(
-    app: &tauri::AppHandle,
+pub(super) fn visit_remote_files(
     client: &Client,
     binding: &RepositoryBindingDto,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut files = BTreeMap::new();
-    let remote_paths = gitlab_remote_file_paths(client, binding)?;
-    let remote_total = remote_paths.len();
-    for (remote_index, relative_path) in remote_paths.into_iter().enumerate() {
-        emit_repository_sync_progress(
-            app,
-            "remote-content",
-            format!("Reading remote file: {relative_path}"),
-            Some(remote_index + 1),
-            Some(remote_total),
+    scope: &SyncScope,
+    mut progress: impl FnMut(&str, usize, usize),
+    mut observe: impl FnMut(String, Vec<u8>),
+) -> Result<(), String> {
+    let paths = if binding.provider == "gitlab" {
+        gitlab_remote_file_paths(client, binding, scope)?
+            .into_iter()
+            .map(|path| (path, None))
+            .collect()
+    } else {
+        let url = format!(
+            "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
+            binding.owner,
+            binding.repo,
+            urlencoding::encode(&binding.branch)
         );
-        let content = gitlab_download_file(client, binding, &relative_path)?;
-        files.insert(relative_path, content_digest(&content));
-    }
-    Ok(files)
-}
-
-pub(super) fn provider_remote_files(
-    app: &tauri::AppHandle,
-    binding: &RepositoryBindingDto,
-) -> Result<BTreeMap<String, String>, String> {
-    match normalize_repository_provider(&binding.provider)?.as_str() {
-        "gitlab" => {
-            let token = repository_token(app, "gitlab")?;
-            let client = gitlab_client(&token)?;
-            gitlab_remote_files(app, &client, binding)
+        github_remote_paths(github_get(client, &url)?, binding, scope)?
+    };
+    let total = paths.len();
+    for (index, (path, size)) in paths.into_iter().enumerate() {
+        progress(&path, index + 1, total);
+        let content = provider_download_file(client, binding, &path)?;
+        if size.is_some_and(|expected| content.len() as u64 != expected) {
+            return Err("GitHub content length differs from the frozen tree; sync stopped.".into());
         }
-        _ => {
-            let token = repository_token(app, "github")?;
-            let client = github_client(&token)?;
-            github_remote_files(app, &client, binding)
-        }
+        observe(path, content);
     }
+    Ok(())
 }
 
 pub(super) fn provider_download_file(
-    app: &tauri::AppHandle,
+    client: &Client,
     binding: &RepositoryBindingDto,
     relative_path: &str,
 ) -> Result<Vec<u8>, String> {
-    match normalize_repository_provider(&binding.provider)?.as_str() {
-        "gitlab" => {
-            let token = repository_token(app, "gitlab")?;
-            let client = gitlab_client(&token)?;
-            gitlab_download_file(&client, binding, relative_path)
-        }
-        _ => {
-            let token = repository_token(app, "github")?;
-            let client = github_client(&token)?;
-            github_download_file(&client, binding, relative_path)
-        }
+    if binding.provider == "gitlab" {
+        gitlab_download_file(client, binding, relative_path)
+    } else {
+        github_download_file(client, binding, relative_path)
     }
 }

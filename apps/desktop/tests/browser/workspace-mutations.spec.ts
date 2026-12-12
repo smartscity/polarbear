@@ -34,6 +34,7 @@ async function fixture(page: Page) {
   await page.goto("/tests/browser/navigation.html?documents");
   await expect.poll(() => page.evaluate(() => Boolean((window as any).__documents))).toBe(true);
   await page.evaluate(() => (window as any).__documents.openMarkdownPath("/one/Shared.md"));
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/one/Shared.md");
 }
 
 for (const action of ["rename", "move"]) {
@@ -49,6 +50,7 @@ for (const action of ["rename", "move"]) {
     await page.evaluate(() => (window as any).__documents.saveActiveFile());
     expect(await page.evaluate(() => (window as any).__calls.filter((call: any) => call.command === "save_markdown_file"))).toEqual([]);
     await page.evaluate(() => (window as any).__documents.openMarkdownPath("/two/Shared.md"));
+    await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/two/Shared.md");
     const other = await page.evaluate(() => (window as any).__documents.activeFileId);
     await page.evaluate(() => (window as any).__finishMutation());
     await expect.poll(() => page.evaluate((id) => (window as any).__documents.documentRelativePaths[id], id)).toBe("Renamed.md");
@@ -94,7 +96,9 @@ test("failed rename preserves identity and releases admission for a retry", asyn
 test("a pending save excludes rename and a dirty opaque ID is checked by path", async ({ page }) => {
   await fixture(page);
   await page.evaluate(() => (window as any).__documents.openMarkdownPath("/two/Shared.md"));
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/two/Shared.md");
   await page.evaluate(() => (window as any).__documents.updateActiveDocument("dirty second root"));
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.isDirty)).toBe(true);
   await page.evaluate(() => (window as any).__documents.confirmRename({ id: "Shared.md" }, "Renamed.md"));
   expect(await page.evaluate(() => (window as any).__calls.some((call: any) => call.command === "rename_entry"))).toBe(false);
   await page.evaluate(() => {

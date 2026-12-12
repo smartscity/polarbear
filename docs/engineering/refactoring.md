@@ -282,7 +282,7 @@ abstraction, persistence schema, dependency, or alternate editor model.
 | `src-tauri/src/workspace_paths.rs`; `main.rs` | Path/name policy moves without algorithm changes, with new characterization tests. | Existing errors, lexical path handling, root aliases and canonical containment preserved. No IPC/persistence change. |
 | `live_caption/runtime_tests.rs`; `runtime.rs` | Unchanged test cases move below a dedicated test-module boundary. | No inference, audio, session, recording, translation, or release threshold change. |
 | `save_regression_tests.rs`; `vocab_bridge.rs`; `vocab_outbox.rs` | Existing fixture unwrap/expect usage receives narrowly scoped allowances consistent with existing tests. | Production lint prohibition retained; no assertion removed or weakened. |
-| `scripts/architecture-graph.mjs`, its Node tests, `package.json` | Adds dependency diagnostics and automatic reverse-boundary/cycle checks to the existing test command. | No new tooling dependency. Current known reader-core alias explicitly resolved. |
+| `scripts/architecture-graph.mjs`, its Node tests, `package.json` | Adds dependency diagnostics and automatic reverse-boundary/cycle checks to the existing test command. | No new tooling dependency. See the [reader-core coverage correction](audit.md#coverage-and-method) for the original resolver's limits. |
 | `.github/workflows/quality.yml`, `release.yml` | Adds all-target native lint and release-local browser/native/translation/contract gates. | Existing alpha-only first-text advisory policy remains unchanged. No runtime or package format change. |
 
 ## Test-First Evidence

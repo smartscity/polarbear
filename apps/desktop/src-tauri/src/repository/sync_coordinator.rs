@@ -1,6 +1,7 @@
 use super::{
+    model::SyncMode,
     policy::content_digest,
-    sync_plan::{plan, Action, Manifest},
+    sync_plan::{directed_plan, Action, Manifest},
 };
 use std::collections::BTreeMap;
 
@@ -32,6 +33,7 @@ pub(super) trait SyncIo {
         baseline: &Manifest,
         commit: &str,
         complete: bool,
+        downloaded: Option<&str>,
     ) -> Result<(), String>;
 }
 
@@ -47,19 +49,9 @@ pub(super) fn synchronize(
     local: &Manifest,
     remote: &Manifest,
     remote_commit: &str,
-    upload: bool,
-    discard_local: bool,
+    mode: SyncMode,
 ) -> Result<SyncOutcome, String> {
-    let mut actions = plan(baseline, local, remote);
-    if discard_local {
-        for (path, action) in &mut actions {
-            *action = if local.get(path) == remote.get(path) {
-                Action::Converged
-            } else {
-                Action::Download
-            };
-        }
-    }
+    let (actions, pending_downloads) = directed_plan(mode, baseline, local, remote);
     let conflicts = actions
         .iter()
         .filter(|(_, action)| **action == Action::Conflict)
@@ -94,9 +86,9 @@ pub(super) fn synchronize(
                     content.as_deref(),
                 )?;
                 set_digest(&mut acknowledged, &path, remote.get(&path));
-                io.checkpoint(&acknowledged, remote_commit, false)?;
+                io.checkpoint(&acknowledged, remote_commit, false, Some(&path))?;
             }
-            Action::Upload if upload => {
+            Action::Upload => {
                 if uploads.len() == MAX_PUBLICATION_FILES {
                     return Err(
                         "Sync publication exceeds 10000 files; no upload was submitted.".into(),
@@ -117,7 +109,7 @@ pub(super) fn synchronize(
                 };
                 uploads.insert(path, content);
             }
-            Action::Upload | Action::Conflict => {}
+            Action::Conflict => {}
         }
     }
     let committed = if uploads.is_empty() {
@@ -131,10 +123,10 @@ pub(super) fn synchronize(
         commit
     };
     let (commit, complete) = match committed {
-        PublishedCommit::FullSnapshot(commit) => (commit, true),
+        PublishedCommit::FullSnapshot(commit) => (commit, !pending_downloads),
         PublishedCommit::ChangedPaths(commit) => (commit, false),
     };
-    io.checkpoint(&acknowledged, &commit, complete)?;
+    io.checkpoint(&acknowledged, &commit, complete, None)?;
     Ok(SyncOutcome {
         conflicts: Vec::new(),
         remote_pending: !complete,

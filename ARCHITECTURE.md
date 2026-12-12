@@ -236,25 +236,71 @@ Polarbear does not currently expose a runtime plugin API. Mermaid, PlantUML, rep
 
 Mermaid rendering should remain in the WebView layer rather than platform-native drawing code so it can be reused by a future iOS target.
 
+## Desktop document lifetime
+
+An open tab owns a `DocumentEditorHistory` through `useEditorTabs`. Source and
+live views restore its immutable CodeMirror history and selection only when
+the current text matches. A replacement loaded from disk gets fresh history.
+Save As transfers the same tab identity. A late view callback cannot change a
+different tab. Activation checks a content revision, while normal polling checks
+metadata. Dirty tabs retain their text when the observed disk revision changes.
+
+`useDraftRecovery` journals dirty buffers and unsaved image bytes in IndexedDB.
+The editor session and the journal have separate identities. Restoring a copy
+creates an untitled tab and requires Save As. See [draft retention and failure
+handling](docs/refactoring/file-save-safety.md#draft-recovery).
+
 ## Repository Sync Flow
 
-1. The user configures a GitHub or GitLab repository and branch.
-2. Polarbear reads the provider token through the Rust `secret_store` module.
-3. Freeze the remote commit and enumerate content at that commit.
-4. `sync_plan` compares the common baseline, fresh local manifest and frozen remote
-   snapshot, including deletions. Divergent paths stop ordinary sync before writes.
-5. Downloads compare the planned local digest under the document IO/coordination
+`repository/scope` applies the same local rules to the workspace, the selected
+remote folder and the saved baseline. Supported extensions are `.md`, `.markdown`,
+`.mmd`, `.puml`, `.plantuml`, `.uml`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`,
+`.webp` and `.pdf`. The local scan skips symlinks. Both sides exclude `.git`,
+`node_modules`, `.DS_Store`, `.idea`, `.vscode`, `target`, `dist` and `build`.
+The scan reads workspace and nested `.gitignore` files, with the nearest matching file
+and its last matching rule taking precedence. Excluded directories are pruned.
+An excluded file creates no transfer or deletion, even if previously synced.
+Each ignore file must be a readable regular file of at most 1 MiB with no NUL
+bytes. Otherwise the scan stops. Global Git excludes and remote ignore files
+supply no rules.
+
+1. Linking checks access to the GitHub or GitLab branch, saves the binding and
+   opens a preview. Until the first sync, the common baseline is empty. Different
+   files at the same path on first link therefore produce a conflict.
+2. The Rust adapter reads credentials through `secret_store`. Preparing a
+   preview reads remote files at a fixed commit to compare content digests.
+   Applying remote changes locally or publishing a commit requires confirmation.
+3. Preview and execution share `sync_plan::directed_plan`. Upload applies local
+   changes including remote deletions. Download applies remote changes including
+   local deletions. Each leaves changes in the other direction pending. Sync
+   considers both directions. Divergent edits block all three modes.
+4. The review lists the destination and each planned path and action. Unsaved
+   edits and conflicts block confirmation. Native code consumes a single-use
+   plan ID and rechecks the account, binding, mode, local digests, scope and
+   branch head. Changed inputs require another review. Previously tracked files
+   excluded by local rules are listed separately. For clean workspaces the review
+   can compare conflicting UTF-8 Markdown as plain text, with a 512 KiB aggregate
+   limit. Either side may become a detached draft. A conflict never grants an
+   executable plan, even when the comparison is unavailable.
+5. One preview can reuse up to 8 MiB of pending downloads for 120 seconds.
+   Closing the review or changing workspaces requests early release by plan ID.
+   Cache misses read the frozen commit. Downloads verify their content digest and
+   compare the planned local digest under the document IO/coordination
    lock before replacing or deleting a file.
 6. GitHub uses GraphQL `createCommitOnBranch.expectedHeadOid` for a conditional
    multi-file commit. GitLab uses a batch commit with affected files' `last_commit_id`
    read at the frozen commit. This is a file-level guard, not whole-branch CAS.
-7. Only acknowledged bytes advance the baseline. Unknown responses leave the old
-   baseline intact; retry compares snapshots rather than blindly uploading. Each
-   successful download is checkpointed independently.
+7. Only acknowledged content advances the baseline. An unknown publication
+   outcome leaves the submitted paths pending for comparison on retry. Each
+   successful download has its own SQLite checkpoint. The first and final
+   checkpoints reconcile changed rows for this workspace. Intermediate
+   checkpoints update only the downloaded path. A pending download or a GitLab
+   receipt limited to submitted paths leaves the branch head unconfirmed.
 
-`sync_coordinator` owns these rules; `SyncIo` separates provider/storage effects.
-Native repository admission serializes operations because persistence/progress
-currently has one active run and whole-binding writes. Busy requests fail explicitly.
+`preview` validates the reviewed plan. `sync_coordinator` applies it through
+`SyncIo`, which separates provider and storage operations.
+Native repository admission serializes operations around one active run and
+one pending preview. Busy requests fail explicitly.
 Neither provider force-updates a branch or fetches a fresh version to bypass conflict.
 
 Digests use `sha256:v1:<64 lowercase hex digits>`. Legacy baselines migrate from

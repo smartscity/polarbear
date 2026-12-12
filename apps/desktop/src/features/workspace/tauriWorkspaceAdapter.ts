@@ -45,6 +45,7 @@ export type MarkdownSaveResult = {
 export type MarkdownFileRevision = {
   exists: boolean;
   watchToken: string | null;
+  revision?: string;
 };
 
 type RenameEntryResponseDto = {
@@ -170,6 +171,7 @@ export async function loadMarkdownFile(params: {
 }
 
 export async function getMarkdownFileRevision(params: {
+  includeRevision?: boolean;
   workspaceRoot: string;
   relativePath: string;
 }): Promise<MarkdownFileRevision> {

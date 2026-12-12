@@ -36,7 +36,27 @@ export type RepositoryBinding = {
   manifest: Record<string, string>;
 };
 
+export type SyncMode = "sync" | "push" | "pull";
+export type SyncChange = {
+  path: string;
+  action: "upload" | "download" | "deleteLocal" | "deleteRemote" | "conflict";
+};
+
+type PreviewRequest = {
+  workspaceRef: string;
+  dirty: boolean;
+  mode: SyncMode;
+  operationId: string;
+};
+type ApplyRequest = PreviewRequest & { planId: string };
+
+export type ConflictCopy = { path: string; local: string | null; remote: string | null };
+
 export type RepositorySyncStatus = {
+  excludedPaths?: string[];
+  conflictCopies?: ConflictCopy[];
+  planId: string | null;
+  changes: SyncChange[];
   account?: RepositoryAccount | null;
   binding?: RepositoryBinding | null;
   localChanges: number;
@@ -45,6 +65,8 @@ export type RepositorySyncStatus = {
 };
 
 export type RepositorySyncProgress = {
+  workspaceRef: string;
+  operationId: string | null;
   phase: string;
   message: string;
   current?: number | null;
@@ -119,37 +141,30 @@ export async function getWorkspaceRepositoryBinding(
   });
 }
 
-export async function getRepositorySyncStatus(params: {
-  workspaceRef: string;
-  dirty: boolean;
-}): Promise<RepositorySyncStatus> {
+/** Native expiry also releases the buffer if the window disappears during cleanup. */
+export function discardSyncPreview(planId?: string | null) {
+  if (planId) void invokeTauri(TAURI_COMMANDS.repositoryDiscardSyncPreview, { planId }).catch(() => undefined);
+}
+
+export async function getRepositorySyncStatus(params: PreviewRequest): Promise<RepositorySyncStatus> {
   return invokeTauri<RepositorySyncStatus>(TAURI_COMMANDS.repositoryGetSyncStatus, {
     request: params
   });
 }
 
-export async function pushWorkspace(params: {
-  workspaceRef: string;
-  dirty: boolean;
-}): Promise<RepositorySyncStatus> {
+export async function pushWorkspace(params: ApplyRequest): Promise<RepositorySyncStatus> {
   return invokeTauri<RepositorySyncStatus>(TAURI_COMMANDS.repositoryPushWorkspace, {
     request: params
   });
 }
 
-export async function pullWorkspace(params: {
-  workspaceRef: string;
-  dirty: boolean;
-}): Promise<RepositorySyncStatus> {
+export async function pullWorkspace(params: ApplyRequest): Promise<RepositorySyncStatus> {
   return invokeTauri<RepositorySyncStatus>(TAURI_COMMANDS.repositoryPullWorkspace, {
     request: params
   });
 }
 
-export async function syncWorkspaceNow(params: {
-  workspaceRef: string;
-  dirty: boolean;
-}): Promise<RepositorySyncStatus> {
+export async function syncWorkspaceNow(params: ApplyRequest): Promise<RepositorySyncStatus> {
   return invokeTauri<RepositorySyncStatus>(TAURI_COMMANDS.repositorySyncNow, {
     request: params
   });

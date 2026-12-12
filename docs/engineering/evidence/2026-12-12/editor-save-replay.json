@@ -1,0 +1,614 @@
+{
+  "date": "2026-12-12",
+  "baseCommit": "59eb34b7700a19550157e41dfd9edfd606894151",
+  "description": "Temporary local files in an unbound workspace. Simulated Tauri bridge, actual Rust file operations, Swift file coordination and browser IndexedDB. Only the temporary folder names have been normalized.",
+  "sourceSha256": {
+    "apps/desktop/src-tauri/src/main.rs": "2ed1770c769f2eafcbbc5e01a2e5c6a0c20f6cfc60fcf20e437051c3fe43ecf8",
+    "apps/desktop/src-tauri/src/repository/policy.rs": "445e70c61e40d322b28e00381fbce0944a988583ce61f3196002f058438fd0b5",
+    "apps/desktop/src-tauri/src/workspace_io.rs": "6c4e618148c38e072d23441ed92cffd7d8d42f0c4a521b907f46601c7a74c987",
+    "apps/desktop/src-tauri/src/workspace_paths.rs": "df52a666547d9c5a2a8a3cb45e2e6cc238a70ac27901e0cad9c58f18ed8f9c77",
+    "apps/desktop/src-tauri/src/document_save.rs": "d422a86f6a77897287c45680faeffb7cd75a2183ff06225b879e428073e1a674",
+    "packages/apple-document-store/Sources/PolarbearDocumentStore/LinkedDocumentStore.swift": "7cd11b318b96d9d9fd0956d43590280433a6eadb605913e22b57fd01b6fb9b3e",
+    "packages/apple-document-store/Sources/PolarbearDocumentStore/WorkspaceGrants.swift": "a9428bc8b9f2d869153874f170fb1ac9b3b961b67f89f4c24c6f6c6085959f59",
+    "packages/apple-document-store/Sources/PolarbearDocumentStore/DraftJournal.swift": "62a0c091a9a9090c905774b1eedf11fc5fae63d0a1f3215643be33fd7ba5f0ed",
+    "packages/apple-document-store/Sources/PolarbearDocumentStore/DocumentModels.swift": "118cb9e0d91d1e95f269c3386011b3d09e691f4dcd07e180ad78ab40456619fc",
+    "packages/apple-document-store/Sources/PolarbearDocumentStore/CoordinatedWriteBridge.swift": "6092575274f71b9f0f5d19b80439405c51e2a89ad0a970ea81a03efc013164f4",
+    "packages/apple-document-store/Sources/PolarbearDocumentStore/CoordinatedFiles.swift": "027854cd007e224f5241369a80f6eca0b1945e99f401e2d7c726e3e18e13506b"
+  },
+  "runs": [
+    {
+      "engine": "chromium",
+      "mode": "live",
+      "root": "<temporary-workspace>",
+      "version": "153.0.8010.12",
+      "build": "Isolated source esbuild with browser Tauri fixture and actual compiled Rust file operations via Swift coordination. Unbound workspace, no outbox.",
+      "before": {
+        "A.md": {
+          "text": "Alpha",
+          "bytes": 5,
+          "sha256": "b1a96dd646bccaa24cef7a3db22a6f995f05658f4f1c3272913e258c03e6fb24",
+          "inode": 55776270
+        },
+        "B.md": {
+          "text": "Beta",
+          "bytes": 4,
+          "sha256": "703390318bd55aef50b7823d2b90a846debff99e6e3d401a24a921b733912a6d",
+          "inode": 55776271
+        }
+      },
+      "control": {
+        "error": {
+          "code": "workspace.documentChanged",
+          "message": "This file changed outside Polarbear. Reload it before saving to avoid overwriting newer content."
+        }
+      },
+      "steps": [
+        {
+          "step": "open A.md",
+          "text": "Alpha",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 0
+        },
+        {
+          "step": "edit A.md",
+          "text": "Alpha1",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 0
+        },
+        {
+          "step": "open B.md",
+          "text": "Beta",
+          "active": "B.md",
+          "dirty": false,
+          "saves": 0
+        },
+        {
+          "step": "undo unedited B.md",
+          "text": "Beta",
+          "active": "B.md",
+          "dirty": false,
+          "saves": 0
+        },
+        {
+          "step": "save B.md",
+          "text": "Beta",
+          "active": "B.md",
+          "dirty": false,
+          "saves": 1
+        },
+        {
+          "step": "switch back A.md",
+          "text": "Alpha1",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 1
+        },
+        {
+          "step": "undo A.md",
+          "text": "Alpha",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 1
+        },
+        {
+          "step": "redo A.md",
+          "text": "Alpha1",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 1
+        },
+        {
+          "step": "save A.md",
+          "text": "Alpha1",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 2
+        },
+        {
+          "step": "undo after saving Alpha1",
+          "text": "Alpha",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 2
+        },
+        {
+          "step": "redo to saved Alpha1",
+          "text": "Alpha1",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 2
+        }
+      ],
+      "calls": [
+        {
+          "cmd": "open_markdown_file",
+          "request": {
+            "filePath": "<temporary-workspace>/A.md"
+          },
+          "response": {
+            "markdownContent": "Alpha",
+            "revision": "5-f63c4fcbc245e18b"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "5-f63c4fcbc245e18b",
+            "watchToken": "5:1797086371061454337"
+          }
+        },
+        {
+          "cmd": "open_markdown_file",
+          "request": {
+            "filePath": "<temporary-workspace>/B.md"
+          },
+          "response": {
+            "markdownContent": "Beta",
+            "revision": "4-1552fca796b69487"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "B.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "4-1552fca796b69487",
+            "watchToken": "4:1797086371062577667"
+          }
+        },
+        {
+          "cmd": "save_markdown_file",
+          "request": {
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "B.md",
+            "markdownContent": "Beta",
+            "expectedRevision": "4-1552fca796b69487"
+          },
+          "response": {
+            "revision": "4-1552fca796b69487"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "5-f63c4fcbc245e18b",
+            "watchToken": "5:1797086371061454337"
+          }
+        },
+        {
+          "cmd": "save_markdown_file",
+          "request": {
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md",
+            "markdownContent": "Alpha1",
+            "expectedRevision": "5-f63c4fcbc245e18b"
+          },
+          "response": {
+            "revision": "6-c697373b1cbe8f0e"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "6-c697373b1cbe8f0e",
+            "watchToken": "6:1797086387342353000"
+          }
+        }
+      ],
+      "errors": [],
+      "after": {
+        "A.md": {
+          "text": "Alpha",
+          "bytes": 5,
+          "sha256": "b1a96dd646bccaa24cef7a3db22a6f995f05658f4f1c3272913e258c03e6fb24",
+          "inode": 55776270
+        },
+        "B.md": {
+          "text": "Beta",
+          "bytes": 4,
+          "sha256": "703390318bd55aef50b7823d2b90a846debff99e6e3d401a24a921b733912a6d",
+          "inode": 55776393
+        }
+      },
+      "drafts": [
+        {
+          "label": "B saved with A still unsaved",
+          "rows": [
+            {
+              "content": "Alpha1",
+              "original": {
+                "workspaceRoot": "<temporary-workspace>",
+                "relativePath": "A.md",
+                "revision": "5-f63c4fcbc245e18b"
+              }
+            }
+          ]
+        },
+        {
+          "label": "A undone to disk content",
+          "rows": []
+        },
+        {
+          "label": "A redone",
+          "rows": [
+            {
+              "content": "Alpha1",
+              "original": {
+                "workspaceRoot": "<temporary-workspace>",
+                "relativePath": "A.md",
+                "revision": "5-f63c4fcbc245e18b"
+              }
+            }
+          ]
+        },
+        {
+          "label": "A saved",
+          "rows": []
+        },
+        {
+          "label": "A undo after save",
+          "rows": [
+            {
+              "content": "Alpha",
+              "original": {
+                "workspaceRoot": "<temporary-workspace>",
+                "relativePath": "A.md",
+                "revision": "6-c697373b1cbe8f0e"
+              }
+            }
+          ]
+        },
+        {
+          "label": "A redo after save",
+          "rows": []
+        }
+      ],
+      "observedOrder": [
+        "draft transaction committed",
+        "dirty cleared",
+        "Saved A.md"
+      ],
+      "finalDisk": {
+        "A.md": {
+          "text": "Alpha1",
+          "bytes": 6,
+          "sha256": "892715118fc2c49d4504ef871b6d717c5e0fef37cd21e3860c2477f95563b3ed",
+          "inode": 55776396
+        },
+        "B.md": {
+          "text": "Beta",
+          "bytes": 4,
+          "sha256": "703390318bd55aef50b7823d2b90a846debff99e6e3d401a24a921b733912a6d",
+          "inode": 55776393
+        }
+      },
+      "nativeFinalRevision": {
+        "exists": true,
+        "revision": "6-c697373b1cbe8f0e",
+        "watchToken": "6:1797086387342353000"
+      },
+      "pass": true
+    },
+    {
+      "engine": "chromium",
+      "mode": "source",
+      "root": "<temporary-workspace>",
+      "version": "153.0.8010.12",
+      "build": "Isolated source esbuild with browser Tauri fixture and actual compiled Rust file operations via Swift coordination. Unbound workspace, no outbox.",
+      "before": {
+        "A.md": {
+          "text": "Alpha",
+          "bytes": 5,
+          "sha256": "b1a96dd646bccaa24cef7a3db22a6f995f05658f4f1c3272913e258c03e6fb24",
+          "inode": 55776400
+        },
+        "B.md": {
+          "text": "Beta",
+          "bytes": 4,
+          "sha256": "703390318bd55aef50b7823d2b90a846debff99e6e3d401a24a921b733912a6d",
+          "inode": 55776401
+        }
+      },
+      "control": {
+        "error": {
+          "code": "workspace.documentChanged",
+          "message": "This file changed outside Polarbear. Reload it before saving to avoid overwriting newer content."
+        }
+      },
+      "steps": [
+        {
+          "step": "open A.md",
+          "text": "Alpha",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 0
+        },
+        {
+          "step": "edit A.md",
+          "text": "Alpha1",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 0
+        },
+        {
+          "step": "open B.md",
+          "text": "Beta",
+          "active": "B.md",
+          "dirty": false,
+          "saves": 0
+        },
+        {
+          "step": "undo unedited B.md",
+          "text": "Beta",
+          "active": "B.md",
+          "dirty": false,
+          "saves": 0
+        },
+        {
+          "step": "save B.md",
+          "text": "Beta",
+          "active": "B.md",
+          "dirty": false,
+          "saves": 1
+        },
+        {
+          "step": "switch back A.md",
+          "text": "Alpha1",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 1
+        },
+        {
+          "step": "undo A.md",
+          "text": "Alpha",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 1
+        },
+        {
+          "step": "redo A.md",
+          "text": "Alpha1",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 1
+        },
+        {
+          "step": "save A.md",
+          "text": "Alpha1",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 2
+        },
+        {
+          "step": "undo after saving Alpha1",
+          "text": "Alpha",
+          "active": "A.md•",
+          "dirty": true,
+          "saves": 2
+        },
+        {
+          "step": "redo to saved Alpha1",
+          "text": "Alpha1",
+          "active": "A.md",
+          "dirty": false,
+          "saves": 2
+        }
+      ],
+      "calls": [
+        {
+          "cmd": "open_markdown_file",
+          "request": {
+            "filePath": "<temporary-workspace>/A.md"
+          },
+          "response": {
+            "markdownContent": "Alpha",
+            "revision": "5-f63c4fcbc245e18b"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "5-f63c4fcbc245e18b",
+            "watchToken": "5:1797086387784852998"
+          }
+        },
+        {
+          "cmd": "open_markdown_file",
+          "request": {
+            "filePath": "<temporary-workspace>/B.md"
+          },
+          "response": {
+            "markdownContent": "Beta",
+            "revision": "4-1552fca796b69487"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "B.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "4-1552fca796b69487",
+            "watchToken": "4:1797086387785300400"
+          }
+        },
+        {
+          "cmd": "save_markdown_file",
+          "request": {
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "B.md",
+            "markdownContent": "Beta",
+            "expectedRevision": "4-1552fca796b69487"
+          },
+          "response": {
+            "revision": "4-1552fca796b69487"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "5-f63c4fcbc245e18b",
+            "watchToken": "5:1797086387784852998"
+          }
+        },
+        {
+          "cmd": "save_markdown_file",
+          "request": {
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md",
+            "markdownContent": "Alpha1",
+            "expectedRevision": "5-f63c4fcbc245e18b"
+          },
+          "response": {
+            "revision": "6-c697373b1cbe8f0e"
+          }
+        },
+        {
+          "cmd": "get_markdown_file_revision",
+          "request": {
+            "includeRevision": true,
+            "workspaceRoot": "<temporary-workspace>",
+            "relativePath": "A.md"
+          },
+          "response": {
+            "exists": true,
+            "revision": "6-c697373b1cbe8f0e",
+            "watchToken": "6:1797086398274148000"
+          }
+        }
+      ],
+      "errors": [],
+      "after": {
+        "A.md": {
+          "text": "Alpha",
+          "bytes": 5,
+          "sha256": "b1a96dd646bccaa24cef7a3db22a6f995f05658f4f1c3272913e258c03e6fb24",
+          "inode": 55776400
+        },
+        "B.md": {
+          "text": "Beta",
+          "bytes": 4,
+          "sha256": "703390318bd55aef50b7823d2b90a846debff99e6e3d401a24a921b733912a6d",
+          "inode": 55776430
+        }
+      },
+      "drafts": [
+        {
+          "label": "B saved with A still unsaved",
+          "rows": [
+            {
+              "content": "Alpha1",
+              "original": {
+                "workspaceRoot": "<temporary-workspace>",
+                "relativePath": "A.md",
+                "revision": "5-f63c4fcbc245e18b"
+              }
+            }
+          ]
+        },
+        {
+          "label": "A undone to disk content",
+          "rows": []
+        },
+        {
+          "label": "A redone",
+          "rows": [
+            {
+              "content": "Alpha1",
+              "original": {
+                "workspaceRoot": "<temporary-workspace>",
+                "relativePath": "A.md",
+                "revision": "5-f63c4fcbc245e18b"
+              }
+            }
+          ]
+        },
+        {
+          "label": "A saved",
+          "rows": []
+        },
+        {
+          "label": "A undo after save",
+          "rows": [
+            {
+              "content": "Alpha",
+              "original": {
+                "workspaceRoot": "<temporary-workspace>",
+                "relativePath": "A.md",
+                "revision": "6-c697373b1cbe8f0e"
+              }
+            }
+          ]
+        },
+        {
+          "label": "A redo after save",
+          "rows": []
+        }
+      ],
+      "observedOrder": [
+        "draft transaction committed",
+        "dirty cleared",
+        "Saved A.md"
+      ],
+      "finalDisk": {
+        "A.md": {
+          "text": "Alpha1",
+          "bytes": 6,
+          "sha256": "892715118fc2c49d4504ef871b6d717c5e0fef37cd21e3860c2477f95563b3ed",
+          "inode": 55776431
+        },
+        "B.md": {
+          "text": "Beta",
+          "bytes": 4,
+          "sha256": "703390318bd55aef50b7823d2b90a846debff99e6e3d401a24a921b733912a6d",
+          "inode": 55776430
+        }
+      },
+      "nativeFinalRevision": {
+        "exists": true,
+        "revision": "6-c697373b1cbe8f0e",
+        "watchToken": "6:1797086398274148000"
+      },
+      "pass": true
+    }
+  ]
+}

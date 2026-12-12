@@ -1,5 +1,11 @@
 # Engineering Audit
 
+## Desktop data safety review · 2026-12-12
+
+See the [issue register and verification record](data-safety-tracker.md) for
+document history, recovery, sync, captions and workspace import resolution.
+Earlier audit findings and measurements below retain their original scope.
+
 ## Sync and Session Follow-up: 2026-10-27
 
 Start `64d394ae9fd05c24bbf599f55bf1aeef3769b2d5`; external assessment remains
@@ -141,8 +147,8 @@ and third-party code were excluded from production-size analysis.
 The initial authored TS/Rust source-size slice contained 183 production-classified
 files and 34,514 physical lines. This deliberately narrow slice excludes native
 Swift/C++ and includes inline Rust tests; it is **not** total repository LOC.
-The current AST graph covers 181 production TypeScript files, not Rust,
-Swift, CSS, Tauri registration, or every possible bundler dependency.
+The graph at that checkpoint covered 181 production TypeScript files. Rust,
+Swift, CSS, Tauri registration and some bundler dependencies were outside its scope.
 
 Deep review focused on `App`, `TyporaLiveEditor`, table widgets, document read/save
 ownership, repository refresh/sync, settings, Memory Admin transport, caption
@@ -157,15 +163,22 @@ Reproduce the TypeScript dependency and function-size inventory with:
 node apps/desktop/scripts/architecture-graph.mjs
 ```
 
-Its report records HEAD plus untracked-file count. Type-only dependencies are
-included in boundary checks but excluded from runtime cycles. Relative imports
-and the existing reader-core alias are resolved; external npm internals are not.
-Computed imports are reported for review, not assumed safe. Current results:
-zero runtime cycles, forbidden reverse dependencies, unresolved relative
-imports, or computed imports; 24 cross-feature edges remain for explicit review.
+The report records HEAD and the untracked-file count. Boundary checks include
+type-only dependencies. Runtime cycle checks exclude them. The historical scan
+reported zero runtime cycles, forbidden reverse dependencies, unresolved relative
+imports or computed imports, with 24 cross-feature edges for explicit review.
 For example, editor rendering depends on diagram rendering, and Memory/Vocab
 selection types still come from an editor component. Those are coupling points,
 not automatically proven defects.
+
+**Coverage correction.** The original scan assumed a reader-core index file
+and missed package subpaths. Its counts do not establish cross-workspace coverage.
+After `npm ci`, the current scanner uses TypeScript's bundler resolver and
+workspace package exports. The report lists `@polarbear/reader-core` and its
+`/paths` imports under `workspaceImports`. Known workspace imports that fail
+resolution or land outside the scanned files appear in `unresolved` and fail the
+Node test. Computed imports still require review. External npm internals remain
+outside this graph.
 
 ## Findings
 

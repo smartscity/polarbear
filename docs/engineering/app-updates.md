@@ -20,7 +20,7 @@ The update controller uses an explicit state machine and a narrow framework adap
 - Downloading does not install. The application remains editable while a package downloads.
 - Cancelling the save prompt or cancelling/failing a save leaves the package ready and the documents open. Explicit discard follows the existing quit policy.
 - The session becomes non-interactive before native preparation/installation. Installation failure reopens interaction and requires a new check; restart failure retains the installed state and offers restart without installing twice.
-- The caption helper is stopped before Windows launches its installer. The native exit handler preserves the restart exit code while draining caption shutdown.
+- Native preparation stops the caption helper after the document session accepts installation. Cancelling quit or failing to save leaves capture running. A previously deleted session cannot block preparation. The native exit handler preserves the restart exit code while draining caption shutdown.
 - Network errors, missing release assets and signature failures are errors, never “up to date.” Check/download failures allow explicit retry; there is no unbounded automatic retry.
 - Closing the update panel keeps the update in the application session. Closing the application discards it. No background polling or download cancellation is provided in this version; requests have bounded timeouts.
 - Release notes are displayed as plain text.

@@ -66,7 +66,28 @@ The narrow C bridge invokes the shared Swift `SystemDocumentCoordination.write` 
 
 Do not retry automatically after an uncertain result. `save_markdown_file_with_outbox` owns the ordering of local commit and optional repository bookkeeping. A local failure skips queue work. Once local save succeeds, binding/database/queue failures return the committed revision with `workspace.syncQueueUnavailable`, never a rejected local save. The UI updates that revision, preserves any newer edits, and displays a localized sync warning alongside the local-save status. Queue success does not imply remote delivery. Recovery uses the existing explicit Sync action and its filesystem scan, not a new automatic network retry.
 
-The explicit Sync preflight reuses the same per-document save path and in-flight guard. It must stop if a save is pending, denied, or only saved an older buffer. After saving multiple documents it checks again for new edits, including edits to a document saved earlier in the batch. A paused preflight must not call pull/push/sync or clear dirty state itself.
+Sync Now, Upload Local Changes and Download Remote Changes use the same per-document save path and in-flight guard before opening a preview. A pending or denied save, or a save of an older buffer, pauses the operation. The final check includes new edits to documents saved earlier in the batch. Linking and View Sync Status can show a preview without saving. Unsaved edits block confirmation in every mode. See [Repository Sync Flow](../../ARCHITECTURE.md#repository-sync-flow) for the checks at confirmation.
+
+## Draft recovery
+
+The main window journals dirty documents to `polarbear.drafts` in the WebView
+profile. A single transaction updates text, original path and revision together
+with changed clipboard image bytes. The writer coalesces pending versions per
+document. An unchanged image set is not rewritten for each keystroke. No draft
+is stored under the workspace or submitted to repository sync.
+
+A restart offers saved snapshots in timestamp order. Comparison reads the file
+only on request. It displays plain text and can report a changed revision or a
+missing file. Recovering creates an unsaved, detached copy. A later restart
+still offers it until the user saves or discards it. Deferral leaves the original
+entry alone. A clean save or explicit discard retires the associated entry.
+A cancelled quit leaves drafts intact. A failed quit after an explicit discard
+attempts to journal the open edits again.
+
+This store uses the local profile's storage permissions. It adds no encryption
+or backup service. Uncommitted edits can be lost after an abrupt shutdown.
+A full or unavailable store produces a warning and leaves ordinary file saving
+available. Clearing the WebView profile removes its recovery data.
 
 ## Guarantee boundaries
 

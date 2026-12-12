@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { auditArchitecture, cyclesIn, root } from "./architecture-graph.mjs";
+import { analyzeSources, auditArchitecture, cyclesIn, root } from "./architecture-graph.mjs";
 
 test("detects self and indirect dependency cycles without rejecting shared leaves", () => {
   assert.deepEqual(cyclesIn(new Map([["a", ["b", "c"]], ["b", ["c"]], ["c", []]])), []);
@@ -14,6 +14,44 @@ test("production imports have no runtime cycles or reverse shared and feature de
   assert.deepEqual(report.runtimeCycles, []);
   assert.deepEqual(report.forbidden, []);
   assert.deepEqual(report.unresolved, []);
+  const readerImports = report.workspaceImports.filter(({ from }) => from === "apps/ios/src/reader/ReaderSurface.tsx");
+  assert.deepEqual(readerImports.map(({ to }) => to).sort(), [
+    "packages/reader-core/src/markdown.ts",
+    "packages/reader-core/src/paths.ts",
+  ]);
+  assert.ok(readerImports.every(({ typeOnly }) => !typeOnly));
+});
+
+test("workspace runtime imports participate in cycles and type imports do not", () => {
+  const reader = "apps/ios/src/ReaderApp.tsx";
+  const markdown = "packages/reader-core/src/markdown.ts";
+  const paths = "packages/reader-core/src/paths.ts";
+  const files = new Map([
+    [reader, 'import type { ReaderHeading } from "@polarbear/reader-core"; import("@polarbear/reader-core/paths");'],
+    [markdown, 'import "../../../apps/ios/src/ReaderApp";'],
+    [paths, 'import "../../../apps/ios/src/ReaderApp";'],
+  ]);
+  const report = analyzeSources([...files.keys()], (file) => files.get(file));
+  assert.deepEqual(report.unresolved, []);
+  assert.deepEqual(report.workspaceImports, [
+    { from: reader, to: markdown, typeOnly: true },
+    { from: reader, to: paths, typeOnly: false },
+  ]);
+  assert.deepEqual(report.runtimeCycles, [[reader, paths, reader]]);
+});
+
+test("unexported subpaths and workspace targets outside the graph fail the audit", () => {
+  const file = "apps/ios/src/ReaderApp.tsx";
+  const imports = [
+    'export * from "@polarbear/reader-core/src/paths";',
+    'import "@polarbear/reader-core";',
+    'import "react";',
+  ].join("\n");
+  const report = analyzeSources([file, "packages/reader-core/src/paths.ts"], (path) => path === file ? imports : "");
+  assert.deepEqual(report.unresolved, [
+    { file, specifier: "@polarbear/reader-core/src/paths" },
+    { file, specifier: "@polarbear/reader-core" },
+  ]);
 });
 
 test("quality and macOS release keep native correctness and all-target lint checks", () => {
@@ -61,7 +99,7 @@ test("native repository contracts and providers do not depend on entry-point int
   const native = join(root, "apps/desktop/src-tauri/src");
   const main = readFileSync(join(native, "main.rs"), "utf8");
   assert.doesNotMatch(main, /reqwest::|fn repository_\w+|struct RepositoryBindingDto/);
-  for (const command of ["connect_provider", "disconnect_provider", "get_account", "list_repositories", "link_workspace", "get_workspace_binding", "get_sync_status", "push_workspace", "pull_workspace", "sync_now"]) {
+  for (const command of ["connect_provider", "disconnect_provider", "get_account", "list_repositories", "link_workspace", "get_workspace_binding", "get_sync_status", "discard_sync_preview", "push_workspace", "pull_workspace", "sync_now"]) {
     assert.ok(main.includes(`repository::repository_${command},`));
   }
   const store = readFileSync(join(native, "cloud_sync_store.rs"), "utf8");

@@ -326,6 +326,17 @@ impl CaptionStore {
     }
 
     #[cfg(test)]
+    pub(super) fn interval_count(&self, session: &str) -> CaptionResult<i64> {
+        self.0
+            .query_row(
+                "SELECT count(*) FROM intervals WHERE session_id=?",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+    }
+
+    #[cfg(test)]
     pub fn pending(&self) -> CaptionResult<i64> {
         self.0
             .query_row(

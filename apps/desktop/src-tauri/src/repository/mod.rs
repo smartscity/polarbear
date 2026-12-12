@@ -1,9 +1,12 @@
 mod conditional_publish;
+mod conflicts;
 pub(crate) mod model;
 pub(crate) mod policy;
+mod preview;
 mod progress;
 mod provider;
 mod response_limits;
+mod scope;
 pub(crate) mod store;
 mod sync_coordinator;
 mod sync_plan;
@@ -15,15 +18,16 @@ use crate::repository_identity::{
 use crate::{cloud_sync_store, repository_identity, workspace_paths::workspace_path};
 use model::{
     ConnectRepositoryProviderRequest, LinkWorkspaceRequest, RepositoryBindingDto,
-    RepositoryInfoDto, RepositorySyncStatusDto, WorkspaceSyncRequest,
+    RepositoryInfoDto, RepositorySyncStatusDto, SyncMode, WorkspaceSyncRequest,
 };
-use policy::{manifest_change_count, remote_manifest_changed};
+use policy::manifest_change_count;
 use progress::emit_repository_sync_progress;
 use provider::{
     github_client, github_get, github_repositories, gitlab_api_base, gitlab_client, gitlab_get,
-    gitlab_repositories, normalize_gitlab_base_url, provider_branch_head_sha,
-    provider_download_file, provider_remote_files, GithubUserResponse, GitlabUserResponse,
+    gitlab_repositories, normalize_gitlab_base_url, provider_branch_head_sha, provider_client,
+    GithubUserResponse, GitlabUserResponse,
 };
+use reqwest::blocking::Client;
 use std::{
     collections::BTreeMap,
     fs,
@@ -32,7 +36,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use store::{
-    cloud_sync_database_path, local_manifest, read_binding, read_bindings, update_sync_outbox,
+    cloud_sync_database_path, local_snapshot, read_binding, read_bindings, update_sync_outbox,
     write_bindings,
 };
 
@@ -125,6 +129,7 @@ fn repository_connect_provider_blocking(
         }
     };
 
+    preview::invalidate()?;
     repository_identity::save_account(&app, &account, token)?;
     Ok(account)
 }
@@ -139,7 +144,11 @@ pub(crate) async fn repository_connect_provider(
 
 #[tauri::command]
 pub(crate) async fn repository_disconnect_provider(app: tauri::AppHandle) -> Result<(), String> {
-    run_repository_task(move || repository_identity::disconnect(&app)).await
+    run_repository_task(move || {
+        preview::invalidate()?;
+        repository_identity::disconnect(&app)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -189,27 +198,23 @@ fn repository_link_workspace_blocking(
             .as_deref()
             .unwrap_or(account.provider.as_str()),
     )?;
-    let mut binding = RepositoryBindingDto {
+    let binding = RepositoryBindingDto {
         workspace_ref: request.workspace_ref,
         provider,
         owner: request.owner,
         repo: request.repo,
         branch: request.branch,
         remote_path: request.remote_path,
-        base_url: request.base_url.or(account.base_url),
+        base_url: request.base_url.or_else(|| account.base_url.clone()),
         last_sync_commit_sha: None,
         last_sync_at: None,
         has_synced: false,
         manifest: BTreeMap::new(),
     };
-    let head_sha = provider_branch_head_sha(&app, &binding)?;
-    let mut frozen = binding.clone();
-    frozen.branch = head_sha.clone();
-    let remote_manifest = provider_remote_files(&app, &frozen)?;
-    binding.last_sync_commit_sha = Some(head_sha);
-    binding.last_sync_at = None;
-    binding.manifest = remote_manifest;
-
+    // Linking proves the branch is reachable. A remote-only tree is not
+    // a common ancestor: the subsequent preview reads the frozen scoped tree.
+    provider_branch_head_sha(&provider_client(&app, &account, &binding)?, &binding)?;
+    preview::invalidate()?;
     let mut bindings = read_bindings(&app)?;
     bindings.insert(binding.workspace_ref.clone(), binding.clone());
     write_bindings(&app, &bindings)?;
@@ -232,46 +237,77 @@ pub(crate) fn repository_get_workspace_binding(
     read_binding(&app, &workspace_ref)
 }
 
+fn inspect_workspace(
+    app: &tauri::AppHandle,
+    request: &WorkspaceSyncRequest,
+    binding: RepositoryBindingDto,
+    account: &RepositoryAccountDto,
+    mode: SyncMode,
+) -> Result<(preview::Inputs, Client), String> {
+    let client = provider_client(app, account, &binding)?;
+    emit_repository_sync_progress(
+        app,
+        request,
+        "scan-local",
+        "Scanning local workspace...",
+        None,
+        None,
+    );
+    let (scope, local) = local_snapshot(&binding.workspace_ref)?;
+    let head = provider_branch_head_sha(&client, &binding)?;
+    Ok((
+        preview::Inputs {
+            binding,
+            scope,
+            local,
+            head,
+            mode,
+            account_id: account.account_id.clone(),
+        },
+        client,
+    ))
+}
+
 fn repository_get_sync_status_blocking(
     app: tauri::AppHandle,
     request: WorkspaceSyncRequest,
 ) -> Result<RepositorySyncStatusDto, String> {
-    let account = read_account(&app)?;
-    let binding = read_binding(&app, &request.workspace_ref)?;
-    let local_changes = match binding.as_ref() {
-        Some(binding) => {
-            let current_manifest = local_manifest(&app, &binding.workspace_ref)?;
-            manifest_change_count(&current_manifest, &binding.manifest)
-        }
-        None => 0,
+    preview::invalidate()?;
+    let account = read_connected_account(&app)?;
+    let Some(binding) = read_binding(&app, &request.workspace_ref)? else {
+        return Ok(RepositorySyncStatusDto {
+            account,
+            binding: None,
+            local_changes: 0,
+            remote_changed: false,
+            conflicts: Vec::new(),
+            changes: Vec::new(),
+            excluded_paths: Vec::new(),
+            conflict_copies: Vec::new(),
+            plan_id: None,
+        });
     };
-    let remote_changed = match binding.as_ref() {
-        Some(binding) => {
-            let head_changed = binding.last_sync_commit_sha.as_deref()
-                != Some(&provider_branch_head_sha(&app, binding)?);
-            if head_changed {
-                true
-            } else if binding.has_synced {
-                false
-            } else {
-                let remote_manifest = provider_remote_files(&app, binding)?;
-                remote_manifest_changed(&remote_manifest, &binding.manifest)
-            }
-        }
-        None => false,
-    };
-
-    Ok(RepositorySyncStatusDto {
-        account,
-        binding,
-        local_changes,
-        remote_changed,
-        conflicts: if request.dirty {
-            vec!["Save current document before syncing.".to_owned()]
-        } else {
-            Vec::new()
-        },
-    })
+    let account = account.ok_or("Connect a repository provider before syncing.")?;
+    let (inputs, client) = inspect_workspace(&app, &request, binding, &account, request.mode)?;
+    emit_repository_sync_progress(
+        &app,
+        &request,
+        "remote-tree",
+        "Fetching the repository tree...",
+        None,
+        None,
+    );
+    let remote = preview::snapshot(&client, &inputs, request.dirty, |path, current, total| {
+        emit_repository_sync_progress(
+            &app,
+            &request,
+            "remote-content",
+            format!("Reading remote file: {path}"),
+            Some(current),
+            Some(total),
+        );
+    })?;
+    preview::issue(inputs, remote, account, request.dirty)
 }
 
 #[tauri::command]
@@ -282,12 +318,9 @@ pub(crate) async fn repository_get_sync_status(
     run_repository_task(move || repository_get_sync_status_blocking(app, request)).await
 }
 
-fn repository_push_workspace_blocking(
-    app: tauri::AppHandle,
-    request: WorkspaceSyncRequest,
-    _remote_already_checked: bool,
-) -> Result<RepositorySyncStatusDto, String> {
-    synchronize_workspace(app, request, true, false)
+#[tauri::command]
+pub(crate) fn repository_discard_sync_preview(plan_id: String) -> Result<(), String> {
+    preview::discard(&plan_id)
 }
 
 #[tauri::command]
@@ -299,19 +332,10 @@ pub(crate) async fn repository_push_workspace(
         let tracking_app = app.clone();
         let workspace_ref = request.workspace_ref.clone();
         run_tracked_repository_operation(&tracking_app, &workspace_ref, "upload", || {
-            repository_push_workspace_blocking(app, request, false)
+            synchronize_workspace(app, request, SyncMode::Push)
         })
     })
     .await
-}
-
-fn repository_pull_workspace_internal(
-    app: tauri::AppHandle,
-    request: WorkspaceSyncRequest,
-    force_remote: bool,
-    _known_remote_head: Option<String>,
-) -> Result<RepositorySyncStatusDto, String> {
-    synchronize_workspace(app, request, false, force_remote)
 }
 
 #[tauri::command]
@@ -323,17 +347,10 @@ pub(crate) async fn repository_pull_workspace(
         let tracking_app = app.clone();
         let workspace_ref = request.workspace_ref.clone();
         run_tracked_repository_operation(&tracking_app, &workspace_ref, "download", || {
-            repository_pull_workspace_internal(app, request, true, None)
+            synchronize_workspace(app, request, SyncMode::Pull)
         })
     })
     .await
-}
-
-fn repository_sync_now_blocking(
-    app: tauri::AppHandle,
-    request: WorkspaceSyncRequest,
-) -> Result<RepositorySyncStatusDto, String> {
-    synchronize_workspace(app, request, true, false)
 }
 
 #[tauri::command]
@@ -345,7 +362,7 @@ pub(crate) async fn repository_sync_now(
         let tracking_app = app.clone();
         let workspace_ref = request.workspace_ref.clone();
         run_tracked_repository_operation(&tracking_app, &workspace_ref, "sync", || {
-            repository_sync_now_blocking(app, request)
+            synchronize_workspace(app, request, SyncMode::Sync)
         })
     })
     .await
@@ -360,66 +377,76 @@ mod live_acceptance;
 #[cfg(test)]
 mod provider_response_tests;
 #[cfg(test)]
+mod reliability_tests;
+#[cfg(test)]
 mod sync_tests;
 
 fn synchronize_workspace(
     app: tauri::AppHandle,
     request: WorkspaceSyncRequest,
-    upload: bool,
-    discard_local: bool,
+    mode: SyncMode,
 ) -> Result<RepositorySyncStatusDto, String> {
     if request.dirty {
         return Err("Save current document before syncing.".into());
     }
     let binding =
         read_binding(&app, &request.workspace_ref)?.ok_or("Link this workspace before syncing.")?;
-    let baseline = if binding.has_synced {
-        binding.manifest.clone()
-    } else {
-        BTreeMap::new()
-    };
-    emit_repository_sync_progress(
-        &app,
-        "scan-local",
-        "Scanning local workspace...",
-        None,
-        None,
-    );
-    let local = local_manifest(&app, &binding.workspace_ref)?;
-    update_sync_outbox(&app, &binding, &local)?;
-    let head = provider_branch_head_sha(&app, &binding)?;
+    let account =
+        read_connected_account(&app)?.ok_or("Connect a repository provider before syncing.")?;
+    let (inputs, client) = inspect_workspace(&app, &request, binding, &account, mode)?;
+    let preview::Snapshot {
+        manifest: remote,
+        downloads,
+        ..
+    } = preview::confirm(&inputs, &request)?;
+    let baseline = inputs.baseline();
+    let preview::Inputs {
+        binding,
+        local,
+        head,
+        ..
+    } = inputs;
+    update_sync_outbox(&app, &binding.workspace_ref, &baseline, &local)?;
     let mut frozen = binding.clone();
-    frozen.branch = head.clone();
-    let remote = provider_remote_files(&app, &frozen)?;
+    frozen.branch.clone_from(&head);
+    frozen.manifest.clear();
     let mut io = NativeSync {
         app: &app,
+        client,
+        downloads,
+        request: &request,
         binding,
+        frozen,
         remote: &remote,
+        checkpoints: cloud_sync_store::SyncCheckpoints::open(&cloud_sync_database_path(&app)?)?,
     };
-    let outcome = sync_coordinator::synchronize(
-        &mut io,
-        &baseline,
-        &local,
-        &remote,
-        &head,
-        upload,
-        discard_local,
-    )?;
-    let current = local_manifest(&app, &io.binding.workspace_ref)?;
-    update_sync_outbox(&app, &io.binding, &current)?;
+    let outcome = sync_coordinator::synchronize(&mut io, &baseline, &local, &remote, &head, mode)?;
+    let (scope, current) = local_snapshot(&io.binding.workspace_ref)?;
+    let mut tracked = io.binding.manifest.clone();
+    tracked.retain(|path, _| scope.includes(path));
+    update_sync_outbox(&app, &io.binding.workspace_ref, &tracked, &current)?;
     Ok(RepositorySyncStatusDto {
-        account: read_connected_account(&app)?,
-        local_changes: manifest_change_count(&current, &io.binding.manifest),
+        account: Some(account),
+        local_changes: manifest_change_count(&current, &tracked),
         binding: Some(io.binding),
         remote_changed: outcome.remote_pending,
         conflicts: outcome.conflicts,
+        changes: Vec::new(),
+        excluded_paths: Vec::new(),
+        conflict_copies: Vec::new(),
+        plan_id: None,
     })
 }
 
 struct NativeSync<'a> {
     app: &'a tauri::AppHandle,
+    client: Client,
+    downloads: preview::Downloads,
+    request: &'a WorkspaceSyncRequest,
     binding: RepositoryBindingDto,
+    frozen: RepositoryBindingDto,
     remote: &'a sync_plan::Manifest,
+    checkpoints: cloud_sync_store::SyncCheckpoints,
 }
 
 impl sync_coordinator::SyncIo for NativeSync<'_> {
@@ -432,9 +459,18 @@ impl sync_coordinator::SyncIo for NativeSync<'_> {
         Ok(bytes)
     }
     fn read_remote(&mut self, commit: &str, path: &str) -> Result<Vec<u8>, String> {
-        let mut frozen = self.binding.clone();
-        frozen.branch = commit.into();
-        provider_download_file(self.app, &frozen, path)
+        if commit != self.frozen.branch {
+            return Err("Remote commit changed during synchronization.".into());
+        }
+        emit_repository_sync_progress(
+            self.app,
+            self.request,
+            "download",
+            format!("Downloading {path}"),
+            None,
+            None,
+        );
+        self.downloads.read(&self.client, &self.frozen, path)
     }
     fn apply_local(
         &mut self,
@@ -442,6 +478,7 @@ impl sync_coordinator::SyncIo for NativeSync<'_> {
         expected: Option<&str>,
         content: Option<&[u8]>,
     ) -> Result<(), String> {
+        scope::SyncScope::verify_path(&self.binding.workspace_ref, path)?;
         crate::document_save::apply_sync_change(
             &self.binding.workspace_ref,
             path,
@@ -454,26 +491,29 @@ impl sync_coordinator::SyncIo for NativeSync<'_> {
         commit: &str,
         changes: &BTreeMap<String, Option<Vec<u8>>>,
     ) -> Result<sync_coordinator::PublishedCommit, String> {
-        conditional_publish::publish(self.app, &self.binding, commit, self.remote, changes)
+        let root = std::path::Path::new(&self.binding.workspace_ref);
+        let (current_scope, files) = scope::SyncScope::scan(root, root)?;
+        for (path, content) in changes {
+            if !current_scope.includes(path) || files.contains_key(path) != content.is_some() {
+                return Err(
+                    "Workspace scope changed during sync. Review the latest changes.".into(),
+                );
+            }
+        }
+        conditional_publish::publish(&self.client, &self.binding, commit, self.remote, changes)
     }
     fn checkpoint(
         &mut self,
         baseline: &sync_plan::Manifest,
         commit: &str,
         complete: bool,
+        downloaded: Option<&str>,
     ) -> Result<(), String> {
-        let mut next = self.binding.clone();
-        next.manifest = baseline.clone();
-        // A partial download must not advertise that the whole remote head is synchronized.
-        next.last_sync_commit_sha = complete.then(|| commit.into());
-        if complete {
-            next.last_sync_at = Some(now_unix_seconds());
-        }
-        next.has_synced = true;
-        let mut bindings = read_bindings(self.app)?;
-        bindings.insert(next.workspace_ref.clone(), next.clone());
-        write_bindings(self.app, &bindings)?;
-        self.binding = next;
-        Ok(())
+        self.checkpoints.record(
+            &mut self.binding,
+            baseline,
+            downloaded,
+            complete.then(|| (commit, now_unix_seconds())),
+        )
     }
 }

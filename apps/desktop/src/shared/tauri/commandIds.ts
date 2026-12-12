@@ -30,6 +30,7 @@ export const TAURI_COMMANDS = {
   repositoryConnectProvider: "repository_connect_provider",
   repositoryDisconnectProvider: "repository_disconnect_provider",
   repositoryGetAccount: "repository_get_account",
+  repositoryDiscardSyncPreview: "repository_discard_sync_preview",
   repositoryGetSyncStatus: "repository_get_sync_status",
   repositoryGetWorkspaceBinding: "repository_get_workspace_binding",
   repositoryLinkWorkspace: "repository_link_workspace",

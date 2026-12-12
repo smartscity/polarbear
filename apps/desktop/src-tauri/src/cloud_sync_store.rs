@@ -56,6 +56,114 @@ pub(super) fn replace_bindings(
     transaction.commit().map_err(to_string)
 }
 
+/// A single connection serves one admitted synchronization. The first transaction
+/// reconciles a legacy first-link snapshot and paths that just became ignored.
+/// Intermediate downloads change one row. The last transaction acknowledges
+/// convergences and published paths together with the final commit watermark.
+pub(crate) struct SyncCheckpoints {
+    connection: Connection,
+    first: bool,
+}
+
+impl SyncCheckpoints {
+    pub(crate) fn open(database_path: &Path) -> Result<Self, String> {
+        Ok(Self {
+            connection: open(database_path)?,
+            first: true,
+        })
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        binding: &mut RepositoryBindingDto,
+        acknowledged: &BTreeMap<String, String>,
+        downloaded: Option<&str>,
+        completed: Option<(&str, i64)>,
+    ) -> Result<(), String> {
+        let single = downloaded.filter(|_| !self.first);
+        let transaction = self.connection.transaction().map_err(to_string)?;
+        let workspace = &binding.workspace_ref;
+        let head = completed.map(|(commit, _)| commit);
+        let timestamp = completed.map(|(_, time)| time).or(binding.last_sync_at);
+        let updated = transaction
+            .execute(
+                "UPDATE sync_workspace SET last_sync_commit_sha=?2, last_sync_at=?3,
+                    has_synced=1, updated_at=unixepoch()
+             WHERE workspace_ref=?1 AND provider=?4 AND owner=?5 AND repo=?6
+               AND branch=?7 AND remote_path=?8 AND base_url IS ?9",
+                params![
+                    workspace,
+                    head,
+                    timestamp,
+                    binding.provider,
+                    binding.owner,
+                    binding.repo,
+                    binding.branch,
+                    binding.remote_path,
+                    binding.base_url
+                ],
+            )
+            .map_err(to_string)?;
+        if updated != 1 {
+            return Err("Sync destination changed before checkpoint.".into());
+        }
+        {
+            let mut upsert=transaction.prepare_cached(
+                "INSERT INTO sync_file_state(workspace_ref, relative_path, remote_digest, updated_at)
+                 VALUES (?1,?2,?3,unixepoch())
+                 ON CONFLICT(workspace_ref, relative_path) DO UPDATE
+                 SET remote_digest=excluded.remote_digest, updated_at=excluded.updated_at"
+            ).map_err(to_string)?;
+            let mut remove = transaction
+                .prepare_cached(
+                    "DELETE FROM sync_file_state WHERE workspace_ref=?1 AND relative_path=?2",
+                )
+                .map_err(to_string)?;
+            let mut apply = |path: &str| -> Result<(), String> {
+                if let Some(digest) = acknowledged.get(path) {
+                    upsert
+                        .execute(params![workspace, path, digest])
+                        .map_err(to_string)?;
+                } else {
+                    remove
+                        .execute(params![workspace, path])
+                        .map_err(to_string)?;
+                }
+                Ok(())
+            };
+            if let Some(path) = single {
+                apply(path)?;
+            } else {
+                for (path, digest) in acknowledged {
+                    if binding.manifest.get(path) != Some(digest) {
+                        apply(path)?;
+                    }
+                }
+                for path in binding.manifest.keys() {
+                    if !acknowledged.contains_key(path) {
+                        apply(path)?;
+                    }
+                }
+            }
+        }
+        transaction.commit().map_err(to_string)?;
+        self.first = false;
+        if let Some(path) = single {
+            if let Some(digest) = acknowledged.get(path) {
+                binding.manifest.insert(path.to_owned(), digest.clone());
+            } else {
+                binding.manifest.remove(path);
+            }
+        } else {
+            binding.manifest.clone_from(acknowledged);
+        }
+        binding.last_sync_commit_sha = head.map(str::to_owned);
+        binding.last_sync_at = timestamp;
+        binding.has_synced = true;
+        Ok(())
+    }
+}
+
 pub(super) fn replace_outbox(
     database_path: &Path,
     workspace_ref: &str,

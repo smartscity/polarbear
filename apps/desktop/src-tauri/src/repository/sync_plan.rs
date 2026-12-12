@@ -1,3 +1,4 @@
+use super::model::SyncMode;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type Manifest = BTreeMap<String, String>;
@@ -11,6 +12,22 @@ pub(super) enum Action {
 }
 
 /// Absence is a versioned state, not an empty file. Decisions never read mutable IO.
+pub(super) fn action(
+    base: Option<&String>,
+    local: Option<&String>,
+    remote: Option<&String>,
+) -> Action {
+    if local == remote {
+        Action::Converged
+    } else if local == base {
+        Action::Download
+    } else if remote == base {
+        Action::Upload
+    } else {
+        Action::Conflict
+    }
+}
+
 pub(super) fn plan(
     baseline: &Manifest,
     local: &Manifest,
@@ -23,19 +40,31 @@ pub(super) fn plan(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|path| {
-            let (b, l, r) = (baseline.get(path), local.get(path), remote.get(path));
-            let action = if l == r {
-                Action::Converged
-            } else if l == b {
-                Action::Download
-            } else if r == b {
-                Action::Upload
-            } else {
-                Action::Conflict
-            };
+            let action = action(baseline.get(path), local.get(path), remote.get(path));
             (path.clone(), action)
         })
         .collect()
+}
+
+/// One-direction commands leave the opposite side pending. In particular,
+/// a pull never replaces a divergent edit and a push never mutates local files.
+pub(super) fn directed_plan(
+    mode: SyncMode,
+    baseline: &Manifest,
+    local: &Manifest,
+    remote: &Manifest,
+) -> (BTreeMap<String, Action>, bool) {
+    let mut actions = plan(baseline, local, remote);
+    let mut pending_downloads = false;
+    actions.retain(|_, action| match action {
+        Action::Download if mode == SyncMode::Push => {
+            pending_downloads = true;
+            false
+        }
+        Action::Upload if mode == SyncMode::Pull => false,
+        _ => true,
+    });
+    (actions, pending_downloads)
 }
 
 #[cfg(test)]

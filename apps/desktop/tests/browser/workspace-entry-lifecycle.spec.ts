@@ -47,11 +47,14 @@ async function fixture(page: Page) {
   await page.goto("/tests/browser/navigation.html?documents");
   await expect.poll(() => page.evaluate(() => Boolean((window as any).__documents))).toBe(true);
   await page.evaluate(() => (window as any).__documents.openMarkdownPath("/one/Shared.md"));
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/one/Shared.md");
 }
 
 async function start(page: Page, operation: string) {
   if (operation.startsWith("create")) {
-    await page.evaluate((operation) => (window as any).__documents.openCreateDialog(operation === "create file" ? "file" : "folder"), operation);
+    const kind = operation === "create file" ? "file" : "folder";
+    await page.evaluate(kind => (window as any).__documents.openCreateDialog(kind), kind);
+    await expect.poll(() => page.evaluate(() => (window as any).__documents.createItemType)).toBe(kind);
   }
   await page.evaluate((operation) => {
     const state = window as any, session = state.__documents;
@@ -73,6 +76,7 @@ for (const operation of ["create file", "create folder", "duplicate", "delete"])
     await fixture(page);
     await start(page, operation);
     await page.evaluate(() => (window as any).__documents.openMarkdownPath("/two/Shared.md"));
+    await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/two/Shared.md");
     await page.evaluate(() => (window as any).__documents.updateActiveDocument("Other workspace edits"));
     const id = await page.evaluate(() => (window as any).__documents.activeFileId);
     await finish(page);
@@ -116,9 +120,11 @@ test("recovery saves the deleted document rather than the currently active unrel
   await start(page, "delete");
   await page.evaluate(() => (window as any).__documents.updateActiveDocument("Recover this deleted document"));
   await page.evaluate(() => (window as any).__documents.openMarkdownPath("/two/Shared.md"));
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/two/Shared.md");
   await page.evaluate(() => (window as any).__documents.updateActiveDocument("Keep the other document"));
   const other = await page.evaluate(() => (window as any).__documents.activeFileId);
   await finish(page);
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.externalDocumentChange?.reason)).toBe("deleted");
   await page.evaluate(() => (window as any).__documents.saveDeletedExternalDocumentAs());
   const writes = await page.evaluate(() => (window as any).__calls.filter((call: any) => call.command === "write_markdown_file"));
   expect(writes).toHaveLength(1);
@@ -132,8 +138,10 @@ test("deleting the active clean document activates the surviving workspace witho
   await fixture(page);
   const first = await page.evaluate(() => (window as any).__documents.activeFileId);
   await page.evaluate(() => (window as any).__documents.openMarkdownPath("/two/Shared.md"));
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("/two/Shared.md");
   const second = await page.evaluate(() => (window as any).__documents.activeFileId);
   await page.evaluate((id) => (window as any).__documents.activateTab(id), first);
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.activeFileId)).toBe(first);
   await start(page, "delete");
   await finish(page);
   expect(await page.evaluate(() => (window as any).__documents.activeFileId)).toBe(second);

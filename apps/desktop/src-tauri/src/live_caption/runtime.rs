@@ -161,9 +161,15 @@ pub struct Status {
     pub capture_generation: i64,
 }
 
+impl Status {
+    pub(super) fn active(&self) -> bool {
+        matches!(self.state.as_str(), "starting" | "capturing" | "paused")
+    }
+}
+
 pub struct Run {
     pub cancel: Arc<AtomicBool>,
-    pub done: mpsc::Receiver<()>,
+    pub done: mpsc::Receiver<Result<(), &'static str>>,
 }
 
 #[derive(Deserialize)]
@@ -533,9 +539,8 @@ pub fn launch(
                     worker_cancel.store(true, Ordering::Release);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if !worker_cancel.load(Ordering::Acquire) {
-                        failure = Some("engineFailed");
-                    }
+                    // Both engines send a final stopped event on a successful drain.
+                    failure.get_or_insert("engineFailed");
                     break;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -576,19 +581,17 @@ pub fn launch(
         if let Ok(mut status) = app.state::<super::CaptionService>().status.lock() {
             status.recording_failed = RECORDING_FAILED.load(Ordering::Acquire);
         }
-        if let Some(code) = failure {
-            if let Ok(mut status) = app.state::<super::CaptionService>().status.lock() {
-                status.state = "failed".into();
-                status.error = Some(code.into());
-                status.partial.clear();
-                let _ = app
-                    .state::<super::CaptionService>()
-                    .with_store(|db| db.state(&session, "failed", status.elapsed_ms as i64, true));
-            }
+        let result = if let Some(code) = failure {
+            let _ = app
+                .state::<super::CaptionService>()
+                .fail_session(&session, code);
             let _ = app.emit("polarbear-caption-error", code);
-        }
+            Err(code)
+        } else {
+            Ok(())
+        };
         drop(child);
-        let _ = done_sender.send(());
+        let _ = done_sender.send(result);
     });
     Ok(Run { cancel, done })
 }

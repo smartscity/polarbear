@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 sha2 = "0.10"
+gix-ignore = "0.21.1"
 base64 = "0.22"
 keyring = "3"
 reqwest = { version = "0.12", features = ["blocking", "json"] }

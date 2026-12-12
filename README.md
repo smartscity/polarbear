@@ -47,7 +47,13 @@ notes open. Light and dark themes, zoom controls, and English/Chinese interface
 resources let you adapt the workspace to your reading and writing preferences.
 
 Unsaved-change prompts and revision checks help protect edits when closing a
-document or saving over a file that changed on disk.
+document or saving over a file that changed on disk. The current source keeps
+undo history per tab and stores recovery drafts, including unsaved pasted images,
+in local WebView storage. After an unexpected reload you can compare a draft with
+the original, recover a copy into a new tab, defer it or delete it. Save important
+changes to disk. Clearing application storage also clears recovery drafts.
+
+[Desktop data safety and verification status](docs/engineering/data-safety-tracker.md)
 
 ![Markdown source and rendered document side by side in Polarbear](docs/assets/workspace-split.png)
 
@@ -79,10 +85,17 @@ dictionary information and favorite delivery require that integration.
 ### Connect documents to your repository
 
 Associate a workspace with a GitHub or GitLab repository and remote directory.
-Review and synchronize local and remote changes through provider APIs. Conditional
-publication checks detect conflicting repository updates rather than silently
-overwriting them. Release builds store access tokens in the platform credential
-store.
+In the current source, linking opens a preview. Check the account, branch,
+folders and file actions before confirming. Resolve conflicts and check again.
+Release builds store access tokens in the platform credential store.
+
+- **Upload Local Changes** can add, replace or delete files in the repository.
+- **Download Remote Changes** can add, replace or delete files in the workspace.
+- **Sync Now** applies changes in both directions.
+
+Workspace `.gitignore` rules apply in both directions. Ignoring a file leaves
+existing copies in place. See [sync scope and safeguards](ARCHITECTURE.md#repository-sync-flow)
+for supported file types and the checks performed before applying changes.
 
 Rich copy helps move a document into another writing tool while keeping Markdown
 source available as a separate action. Receiving applications determine paste

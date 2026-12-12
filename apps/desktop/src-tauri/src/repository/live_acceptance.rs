@@ -35,7 +35,7 @@ impl LiveProvider {
     fn observe(&mut self, commit: &str) -> Result<Manifest, String> {
         let frozen = self.frozen(commit);
         let paths = if frozen.provider == "gitlab" {
-            provider::gitlab_remote_file_paths(&self.client, &frozen)?
+            provider::gitlab_remote_file_paths(&self.client, &frozen, &Default::default())?
         } else {
             let tree: provider::GithubTreeResponse = provider::github_get(
                 &self.client,
@@ -82,8 +82,7 @@ impl LiveProvider {
             &self.local(),
             remote,
             commit,
-            true,
-            false,
+            super::model::SyncMode::Sync,
         )
     }
 }
@@ -147,7 +146,13 @@ impl SyncIo for LiveProvider {
             .map(PublishedCommit::FullSnapshot)
         }
     }
-    fn checkpoint(&mut self, baseline: &Manifest, _: &str, complete: bool) -> Result<(), String> {
+    fn checkpoint(
+        &mut self,
+        baseline: &Manifest,
+        _: &str,
+        complete: bool,
+        _: Option<&str>,
+    ) -> Result<(), String> {
         self.baseline = baseline.clone();
         self.checkpoints.push(complete);
         Ok(())

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -25,11 +25,23 @@ export function auditArchitecture() {
   const files = [...new Set([...tracked, ...added])];
   const sourceFiles = files.filter((file) => /^(apps\/(desktop|ios)\/src|packages\/[^/]+\/src)\//.test(file)
     && /\.tsx?$/.test(file) && !/\.(test|spec)\.|\/generated\//.test(file));
-  const sources = new Set(sourceFiles.map((file) => resolve(root, file)));
+  return {
+    commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+    trackedFiles: tracked.length, untrackedFiles: added.length, productionTypeScriptFiles: sourceFiles.length,
+    ...analyzeSources(sourceFiles, (file) => readFileSync(resolve(root, file), "utf8")),
+  };
+}
+
+export function analyzeSources(sourceFiles, readSource) {
+  const { workspaces } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
+  const packages = new Set(workspaces.map((directory) =>
+    JSON.parse(readFileSync(resolve(root, directory, "package.json"), "utf8")).name));
+  // Keep Git's portable spelling for graph keys even on Windows.
+  const sources = new Map(sourceFiles.map((file) => [resolve(root, file), file]));
   const graph = new Map(sourceFiles.map((file) => [file, []]));
-  const edges = [], functions = [], unresolved = [], computedImports = [];
+  const edges = [], workspaceImports = [], functions = [], unresolved = [], computedImports = [];
   for (const file of sourceFiles) {
-    const source = ts.createSourceFile(file, readFileSync(resolve(root, file), "utf8"), ts.ScriptTarget.Latest, true);
+    const source = ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true);
     function visit(node) {
       if (ts.isFunctionLike(node) && node.body) {
         const start = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
@@ -44,15 +56,24 @@ export function auditArchitecture() {
         let target;
         if (value.startsWith(".")) {
           const base = resolve(root, dirname(file), value);
-          target = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find((path) => sources.has(path));
+          target = [base, `${base}.ts`, `${base}.tsx`, resolve(base, "index.ts"), resolve(base, "index.tsx")].find((path) => sources.has(path));
           if (!target && !/\.(css|json|svg|png|properties)(\?|$)/.test(value) && !value.includes("/generated/")) unresolved.push({ file, specifier: value });
-        } else if (value === "@polarbear/reader-core") target = resolve(root, "packages/reader-core/src/index.ts");
-        if (target && sources.has(target)) {
-          const to = relative(root, target);
+        } else if (packages.has(value.split("/").slice(0, value.startsWith("@") ? 2 : 1).join("/"))) {
+          // Use the application's export-map rules, including package subpaths.
+          const { resolvedModule } = ts.resolveModuleName(value, resolve(root, file), {
+            moduleResolution: ts.ModuleResolutionKind.Bundler, resolvePackageJsonExports: true,
+          }, ts.sys);
+          if (resolvedModule) target = resolve(resolvedModule.resolvedFileName);
+          if (!sources.has(target)) unresolved.push({ file, specifier: value });
+        }
+        const to = sources.get(target);
+        if (to) {
           const bindings = node.importClause?.namedBindings;
           const typeOnly = node.isTypeOnly || node.importClause?.isTypeOnly ||
             (bindings && ts.isNamedImports(bindings) && !node.importClause.name && bindings.elements.length > 0 && bindings.elements.every((item) => item.isTypeOnly));
-          edges.push({ from: file, to, typeOnly: Boolean(typeOnly) });
+          const edge = { from: file, to, typeOnly: Boolean(typeOnly) };
+          edges.push(edge);
+          if (!value.startsWith(".")) workspaceImports.push(edge);
           if (!typeOnly) graph.get(file).push(to);
         }
       }
@@ -69,9 +90,7 @@ export function auditArchitecture() {
     return a && b && a !== b;
   });
   return {
-    commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
-    trackedFiles: tracked.length, untrackedFiles: added.length, productionTypeScriptFiles: sourceFiles.length,
-    runtimeCycles: cyclesIn(graph), forbidden, unresolved, computedImports,
+    runtimeCycles: cyclesIn(graph), forbidden, unresolved, computedImports, workspaceImports,
     crossFeature, largestFunctions: functions.sort((a, b) => b.lines - a.lines).slice(0, 15),
   };
 }

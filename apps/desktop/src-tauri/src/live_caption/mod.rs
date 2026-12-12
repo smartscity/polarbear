@@ -165,8 +165,69 @@ impl CaptionService {
                 .ok_or_else(|| CaptionError::new("storageFailed"))?,
         )
     }
-    pub fn stop(&self, pause: bool) -> CaptionResult<()> {
-        runtime::stop_capture();
+    fn delete_session(&self, id: &str) -> CaptionResult<()> {
+        let _control = self
+            .control
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        let current = status.session_id.as_deref() == Some(id);
+        if current && status.active() {
+            return Err(CaptionError::new("sessionActive"));
+        }
+        self.with_store(|db| db.delete(id))?;
+        if current {
+            // Preserve the user's panel selection, but retire the deleted session.
+            *status = runtime::Status {
+                view_revision: status.view_revision,
+                history_requested: status.history_requested,
+                ..Default::default()
+            };
+        }
+        Ok(())
+    }
+
+    fn fail_session(&self, session: &str, code: &str) -> CaptionResult<()> {
+        let mut status = self
+            .status
+            .lock()
+            .map_err(|_| CaptionError::new("engineFailed"))?;
+        if status.session_id.as_deref() != Some(session) || !status.active() {
+            return Ok(());
+        }
+        status.state = "failed".into();
+        status.error = Some(code.into());
+        status.partial.clear();
+        status.audio_level = 0;
+        self.with_store(|db| db.state(session, "failed", status.elapsed_ms as i64, true))
+    }
+
+    fn stop(&self, pause: bool) -> CaptionResult<()> {
+        self.stop_with(pause, Duration::from_secs(10), runtime::stop_capture)
+    }
+
+    fn stop_with(
+        &self,
+        pause: bool,
+        timeout: Duration,
+        stop_capture: impl FnOnce(),
+    ) -> CaptionResult<()> {
+        // A completed asynchronous failure may still have a worker handle. Reap it
+        // before restarting, without reporting the previous failure as a new one.
+        let active_session = {
+            let status = self
+                .status
+                .lock()
+                .map_err(|_| CaptionError::new("engineFailed"))?;
+            status
+                .session_id
+                .as_ref()
+                .filter(|_| status.active())
+                .cloned()
+        };
         let run = self
             .run
             .lock()
@@ -174,17 +235,36 @@ impl CaptionService {
             .take();
         if let Some(run) = run {
             run.cancel.store(true, Ordering::Release);
-            let _ = run.done.recv_timeout(Duration::from_secs(10));
+            stop_capture();
+            let result = match run.done.recv_timeout(timeout) {
+                Ok(result) => result,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("engineFailed"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    *self
+                        .run
+                        .lock()
+                        .map_err(|_| CaptionError::new("engineFailed"))? = Some(run);
+                    return Err(CaptionError::new("finalizationTimeout"));
+                }
+            };
+            if let (Some(session), Err(code)) = (active_session, result) {
+                self.fail_session(&session, code)?;
+                return Err(CaptionError::new(code));
+            }
         }
         let mut status = self
             .status
             .lock()
             .map_err(|_| CaptionError::new("engineFailed"))?;
+        if !status.active() || (pause && status.state == "paused") {
+            return Ok(());
+        }
         if let Some(id) = status.session_id.as_ref() {
             let state = if pause { "paused" } else { "stopped" };
             self.with_store(|db| db.state(id, state, status.elapsed_ms as i64, !pause))?;
             status.state = state.into();
             status.partial.clear();
+            status.audio_level = 0;
         }
         *self
             .paused_at
@@ -358,9 +438,6 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
             record_audio,
         } => {
             store::validate_time_zone(&timezone)?;
-            if service.exiting.load(Ordering::Acquire) {
-                return Err(CaptionError::new("invalidRequest"));
-            }
             if source != "system" && source != "microphone" {
                 return Err(CaptionError::new("unsupportedSource"));
             }
@@ -368,12 +445,15 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
                 .control
                 .lock()
                 .map_err(|_| CaptionError::new("engineFailed"))?;
+            if service.exiting.load(Ordering::Acquire) {
+                return Err(CaptionError::new("invalidRequest"));
+            }
             let current = service
                 .status
                 .lock()
                 .map_err(|_| CaptionError::new("engineFailed"))?
                 .clone();
-            if matches!(current.state.as_str(), "starting" | "capturing" | "paused") {
+            if current.active() {
                 open_window(app, false)?;
                 return Ok(Value::Null);
             }
@@ -438,7 +518,7 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
                 .status
                 .lock()
                 .map_err(|_| CaptionError::new("engineFailed"))?;
-            if status.state != "paused" {
+            if service.exiting.load(Ordering::Acquire) || status.state != "paused" {
                 return Err(CaptionError::new("invalidRequest"));
             }
             let id = status
@@ -488,19 +568,8 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
             Ok(Value::Null)
         }),
         Request::Delete { id } => {
-            let status = service
-                .status
-                .lock()
-                .map_err(|_| CaptionError::new("engineFailed"))?;
-            if status.session_id.as_ref() == Some(&id)
-                && matches!(status.state.as_str(), "starting" | "capturing" | "paused")
-            {
-                return Err(CaptionError::new("sessionActive"));
-            }
-            service.with_store(|db| {
-                db.delete(&id)?;
-                Ok(Value::Null)
-            })
+            service.delete_session(&id)?;
+            Ok(Value::Null)
         }
         Request::Retry { id } => service.with_store(|db| {
             db.retry(&id)?;

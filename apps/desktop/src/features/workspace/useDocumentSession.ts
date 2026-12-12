@@ -1,3 +1,4 @@
+import { randomId } from "../../shared/platform/randomId";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -24,6 +25,8 @@ import { APP_EVENTS } from "../../shared/events/appEvents";
 import { recentDocumentStore, documentHistoryPath } from "../../features/workspace/recentDocuments";
 import type { Dispatch, SetStateAction } from "react";
 import { useImmediateSessionState } from "./useImmediateSessionState";
+import { useDraftRecovery } from "./useDraftRecovery";
+import { useEditorTabs } from "./useEditorTabs";
 import { confirmDocumentClose } from "./tauriWorkspaceAdapter";
 
 const initialWorkspace: WorkspaceItem[] = [];
@@ -79,7 +82,9 @@ export function useDocumentSession({
   const getCurrentDocument = useCallback((fileId: string) => documentsRef.current[fileId], [documentsRef]);
   const [documentRevisions, setDocumentRevisions] = useState<Record<string, string>>({});
   const [activeFileId, setActiveFileId, activeFileIdRef] = useImmediateSessionState("untitled:1");
-  const [openFileIds, setOpenFileIds, openFileIdsRef] = useImmediateSessionState<string[]>(["untitled:1"]);
+  const { openFileIds, setOpenFileIds, openFileIdsRef, histories, historiesRef, resetEditor, transferEditor } =
+    useEditorTabs("untitled:1");
+  const activeEditor = histories.get(activeFileId);
   const previousOpenFileIds = useRef(openFileIds);
   useLayoutEffect(() => {
     for (const id of previousOpenFileIds.current) {
@@ -181,6 +186,9 @@ export function useDocumentSession({
           }
           return { status: "superseded" };
         }
+        if (discardAcceptedSnapshot || request.snapshot.content !== reloaded.markdownContent) {
+          resetEditor(changedDocument.fileId);
+        }
         setDocuments((currentDocuments) => ({
           ...currentDocuments,
           [changedDocument.fileId]: reloaded.markdownContent,
@@ -262,40 +270,21 @@ export function useDocumentSession({
     [activeFileId, documentRevisions, setStatusMessage, t],
   );
 
+  const markdownContent = documents[activeFileId] ?? "";
+  const activeRelativePath = documentRelativePathForId(activeFileId, documentRelativePaths);
+  const activeDocumentRoot = documentWorkspaceRootForId(activeFileId, documentWorkspaceRoots, workspaceRoot);
+  const activeRevision = documentRevisions[activeFileId];
   const activeDocumentRevisionTarget = useMemo<WorkspaceDocumentRevisionTarget | null>(() => {
-    const activeDocumentWorkspaceRoot = documentWorkspaceRootForId(
-      activeFileId,
-      documentWorkspaceRoots,
-      workspaceRoot,
-    );
-    const activeDocumentRelativePath = documentRelativePathForId(
-      activeFileId,
-      documentRelativePaths,
-    );
-    const revision = documentRevisions[activeFileId];
-
-    if (
-      isUntitledDocument(activeFileId) ||
-      !activeDocumentWorkspaceRoot ||
-      !activeDocumentRelativePath ||
-      !revision
-    ) {
+    if (isUntitledDocument(activeFileId) || !activeDocumentRoot || !activeRelativePath || !activeRevision) {
       return null;
     }
-
     return {
       fileId: activeFileId,
-      relativePath: activeDocumentRelativePath,
-      revision,
-      workspaceRoot: activeDocumentWorkspaceRoot,
+      relativePath: activeRelativePath,
+      revision: activeRevision,
+      workspaceRoot: activeDocumentRoot,
     };
-  }, [
-    activeFileId,
-    documentRelativePaths,
-    documentRevisions,
-    documentWorkspaceRoots,
-    workspaceRoot,
-  ]);
+  }, [activeFileId, activeDocumentRoot, activeRelativePath, activeRevision]);
 
   useWorkspaceFileTreeRefresh({
     workspaceRoot,
@@ -304,13 +293,11 @@ export function useDocumentSession({
   });
   useWorkspaceDocumentRevision({
     document: activeDocumentRevisionTarget,
+    identity: activeEditor,
     onChanged: reloadDocumentFromDisk,
     onMissing: handleExternalDocumentMissing,
   });
 
-  const markdownContent = documents[activeFileId] ?? "";
-  const activeRelativePath = documentRelativePathForId(activeFileId, documentRelativePaths);
-  const activeDocumentRoot = documentWorkspaceRootForId(activeFileId, documentWorkspaceRoots, workspaceRoot);
   const activeDocumentLoaded = documents[activeFileId] !== undefined;
   const recordRecentDocument = useEventCallback((path: string) => {
     try { recentDocumentStore().record(path); }
@@ -364,8 +351,33 @@ export function useDocumentSession({
   }, [setOpenFileIds]);
 
 
+  const openDetachedDocument = (id: string, title: string, content: string) => {
+    documentNavigation.invalidate();
+    setDocuments(current => ({ ...current, [id]: content }));
+    setDocumentTitles(current => ({ ...current, [id]: title }));
+    setDirtyFileIds(current => new Set(current).add(id));
+    addOpenTab(id);
+    setActiveFileId(id);
+    setSelectedTreeItemId("");
+    onDocumentOpened();
+  };
+  const openDetachedCopy = (title: string, content: string) => {
+    if (!closingRef.current) openDetachedDocument("untitled:copy-" + randomId(), title, content);
+  };
+  const draftRecovery = useDraftRecovery({
+    dirtyFileIds, documents, documentTitles, documentRevisions, documentWorkspaceRoots,
+    documentRelativePaths, workspaceRoot, onStatus: setStatusMessage, onRestore: openDetachedDocument,
+  });
+
+  useLayoutEffect(() => {
+    if (activeEditor && !isUntitledDocument(activeFileId) && !isDirty) {
+      activeEditor.savedContent = documents[activeFileId];
+    }
+  }, [activeEditor, activeFileId, documents, isDirty]);
+
   const updateActiveDocument = (value: string) => {
-    if (closingRef.current) return;
+    if (closingRef.current || activeFileIdRef.current !== activeFileId
+      || historiesRef.current.get(activeFileId) !== activeEditor) return;
     if (!activeFileId) {
       setStatusMessage(t("status.selectDocumentBeforeWriting"));
       return;
@@ -379,7 +391,11 @@ export function useDocumentSession({
     }));
     setDirtyFileIds((currentDirtyFileIds) => {
       const nextDirtyFileIds = new Set(currentDirtyFileIds);
-      nextDirtyFileIds.add(activeFileId);
+      if (activeEditor?.savedContent === value && !savesInProgressRef.current.has(activeFileId)) {
+        nextDirtyFileIds.delete(activeFileId);
+      } else {
+        nextDirtyFileIds.add(activeFileId);
+      }
       return nextDirtyFileIds;
     });
   };
@@ -425,6 +441,7 @@ export function useDocumentSession({
         setDocumentWorkspaceRoots({ [firstFile.id]: nextWorkspaceRoot });
         setDocumentRelativePaths({ [firstFile.id]: firstFile.id });
         setActiveFileId(firstFile.id);
+        resetEditor(firstFile.id);
         setOpenFileIds([firstFile.id]);
         setSelectedTreeItemId(firstFile.id);
       } else {
@@ -624,9 +641,8 @@ export function useDocumentSession({
 
   const reloadWorkspaceAfterDownload = async (targetWorkspaceRoot: string) => {
     const items = await listWorkspaceFiles(targetWorkspaceRoot);
-    if (targetWorkspaceRoot === workspaceRootRef.current) {
-      setWorkspaceItems(items);
-    }
+    if (targetWorkspaceRoot !== workspaceRootRef.current) return false;
+    setWorkspaceItems(items);
     setWorkspaceItemsByRoot((currentTrees) => ({
       ...currentTrees,
       [targetWorkspaceRoot]: items,
@@ -809,6 +825,11 @@ export function useDocumentSession({
         markdownContent: savedContent,
       });
 
+      // Commit removal before acknowledging the new path. Edits arriving during the
+      // journal transaction are rechecked below and remain dirty under the new ID.
+      if (isSameDocument() && getCurrentDocument(fileId) === content) {
+        await draftRecovery.forgetTab(fileId);
+      }
       // Allocate from the completion-time registry; another tab may have opened during IPC.
       const nextDocumentId = allocateSavedDocumentId(fileId, workspacePath, relativePath);
       if (!isSameDocument()) return null;
@@ -816,6 +837,9 @@ export function useDocumentSession({
       if (currentContent === undefined) return null;
       const stillDirty = replaceDraftSources(currentContent) !== savedContent;
       transferDraftImages(fileId, nextDocumentId);
+      const history = historiesRef.current.get(fileId);
+      if (history) history.savedContent = savedContent;
+      transferEditor(fileId, nextDocumentId);
 
       flushSync(() => {
       if (activeFileIdRef.current === fileId) {
@@ -915,11 +939,16 @@ export function useDocumentSession({
       });
       return null;
     }
+    if (isSameDocument() && getCurrentDocument(fileId) === content) {
+      await draftRecovery.forgetTab(fileId);
+    }
     if (!isSameDocument()) return null;
     const currentContent = getCurrentDocument(fileId);
     if (currentContent === undefined) return null;
     const nextContent = replaceDraftSources(currentContent);
     const stillDirty = nextContent !== savedContent;
+    const history = historiesRef.current.get(fileId);
+    if (history) history.savedContent = savedContent;
     flushSync(() => {
     if (nextContent !== currentContent) setDocuments((current) => ({ ...current, [fileId]: nextContent }));
     setDocumentRevisions((currentRevisions) => ({
@@ -974,8 +1003,14 @@ export function useDocumentSession({
     let fileIdToClose = fileId;
 
     if (dirtyFileIds.has(fileId)) {
+      const before = getCurrentDocument(fileId);
       const choice = await confirmDocumentClose(t("dialog.saveBeforeClosing", { name: tabName }), t("dialog.closeTabTitle"));
       if (choice === "cancel" || !isSameDocument()) return;
+      if (choice === "discard") {
+        if (before !== getCurrentDocument(fileId)) return;
+        await draftRecovery.forgetTab(fileId);
+        if (!isSameDocument() || before !== getCurrentDocument(fileId)) return;
+      }
 
       if (choice === "save") {
         lastSavedFileIdRef.current = null;
@@ -1077,10 +1112,18 @@ export function useDocumentSession({
     quitRequestedRef.current = true;
 
     try {
+      let discard = false;
       const dirtyDocumentIds = openFileIdsRef.current.filter((fileId) => dirtyFileIdsRef.current.has(fileId));
       if (dirtyDocumentIds.length > 0) {
+        const before = dirtyDocumentIds.map(getCurrentDocument);
         const choice = await confirmDocumentClose(t("dialog.saveBeforeQuitting"), t("dialog.quitTitle"));
         if (choice === "cancel") return false;
+        discard = choice === "discard";
+        if (discard && (dirtyFileIdsRef.current.size !== dirtyDocumentIds.length ||
+          dirtyDocumentIds.some((id, index) => !dirtyFileIdsRef.current.has(id) || getCurrentDocument(id) !== before[index]))) {
+          setStatusMessage(t("status.quitPausedUnsaved"));
+          return false;
+        }
         if (choice === "save" && !await saveWorkspaceDocuments({
           getDirtyDocumentIds: () => openFileIdsRef.current.filter((id) => dirtyFileIdsRef.current.has(id)),
           getContent: getCurrentDocument,
@@ -1096,7 +1139,7 @@ export function useDocumentSession({
       closingRef.current = true;
       documentNavigation.invalidate();
       flushSync(() => setSessionClosing(true));
-      await action();
+      await draftRecovery.close(discard, action);
       return true;
     } finally {
       closingRef.current = false;
@@ -1481,9 +1524,9 @@ export function useDocumentSession({
 
 
   return {
-    workspaceItems, documents, documentRevisions, documentWorkspaceRoots, documentRelativePaths,
+    draftRecovery, openDetachedCopy, workspaceItems, documents, documentRevisions, documentWorkspaceRoots, documentRelativePaths,
     workspaceRoot, activeFileId, openFileIds, dirtyFileIds, dirtyWorkspacePaths, markdownContent, activeRelativePath,
-    activeDocumentRoot, activeFileName, isDirty, openTabs, collapseVersion, folderRevealRequest,
+    activeEditor, activeDocumentRoot, activeFileName, isDirty, openTabs, collapseVersion, folderRevealRequest,
     selectedTreeItemId, createItemType, createDefaultName, renameItemId, externalDocumentChange,
     loadWorkspace, openWorkspace, openMarkdownPath, openFile, createUntitledDocument, selectFile,
     activateTab, updateActiveDocument, saveTab, saveActiveFile, saveActiveFileAs, closeTab, requestAppQuit, runWithSessionClosing, sessionClosing,

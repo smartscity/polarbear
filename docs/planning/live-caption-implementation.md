@@ -62,7 +62,7 @@ WER or long-running stability. A new alpha tag must verify packaging in CI.
 
 | Boundary | Implementation |
 | --- | --- |
-| Settings, panel, history and copy | `apps/desktop/src/features/caption/`; existing commands, preferences v4, EN/ZH properties and theme tokens |
+| Settings, panel, history and copy | `apps/desktop/src/features/caption/` uses shared commands, settings v5, EN/ZH properties and theme tokens |
 | Window bootstrap | `apps/desktop/caption.html`, `src/main.tsx`; dedicated caption and translator surfaces without mounting the editor |
 | Native session control | `src-tauri/src/live_caption/mod.rs`; serialized start/pause/resume/stop, close/quit cancellation, typed request routing and scoped window labels |
 | Native audio | `src-tauri/native/LiveCaptionCapture.swift`; macOS 13+ ScreenCaptureKit system audio or AVAudioEngine default microphone; older editor deployment target retained |
@@ -79,13 +79,20 @@ expired/stale completion cannot replace newer work. English stays available when
 translation fails. Translation defaults off. No raw audio is written to history or
 passed to Memory/Vocab. Optional diagnostic WAV files use a separate native-owned directory.
 
-Capture stops on explicit pause/stop, panel/main close, quit, reported device loss,
-sleep/session lock. Panel polling and pending translation counts no longer stop capture.
-Native behavior for these transitions
-still requires real OS acceptance. Acquisition is never restarted by saved settings
-or history recovery. Changing the source in the caption window finalizes the old
-session before starting a new one. Changing a paused session's source stops it
-without implicitly resuming capture.
+Capture stops on pause, stop, closing the caption panel, application exit,
+reported device loss, sleep or session lock. Closing the main window first runs
+the document quit flow. Cancelling quit or failing to save keeps capture running.
+Closing the translator window, slow panel polling and pending translations do
+not stop capture. Saved settings and history recovery never restart acquisition.
+Changing the source while capturing ends the old session and starts a new one.
+Changing the source while paused ends the session without resuming.
+
+Pause and stop wait for the worker's result. A failed shutdown remains visible
+in live status and history. Repeated requests preserve that result and avoid
+duplicate history entries. A wait timeout retains the worker for a later check.
+Active and paused sessions cannot be deleted. Deleting the current ended session
+clears its live reference only after SQLite succeeds, so a later start or update
+can proceed. These transitions still require native OS acceptance.
 
 ## Assets and reproducibility
 
@@ -549,8 +556,9 @@ installed or released as part of this investigation.
    Block external networking and ensure no user model cache is available.
 2. Open Settings. Confirm capture starts off. Open History: no capture or permission
    prompt should occur. Enable System: allow the OS permission deliberately.
-3. Play the fixture from a browser and WeChat separately. Check activity, partial
-   English, final English and Chinese. Verify the Markdown editor stays responsive.
+3. Play the fixture from a browser and WeChat separately. Check activity and
+   confirmed English only. Enable Chinese translation and check the result.
+   Verify the Markdown editor stays responsive.
 4. Copy while a translation is pending, then copy again after it completes. Check
    bilingual/English/Chinese modes, timestamps, selected-text Cmd+C and exports.
 5. Pause, wait, resume. Verify no audio was acquired during pause and later subtitle
@@ -561,9 +569,13 @@ installed or released as part of this investigation.
    Switch from System to Microphone in the caption window: verify the old session
    remains in history, the selected source matches the new session, and English
    followed by Chinese appears. Repeat while paused and verify no automatic start.
-7. Reopen history after restart; verify both languages, search, rename/place,
-   translation retry, delete, and no raw-audio files in the managed data directory.
-8. Run the declared one-hour corpus on both supported hardware profiles; record
+7. During capture, close the main window with unsaved edits. Cancel quit, then
+   repeat with a failed save. Verify capture continues in both cases and stops
+   after confirming quit. Check that repeated stops preserve the session outcome.
+8. Reopen history after restart. Verify both languages, search, rename/place and
+   translation retry. With diagnostic recording off, verify no new WAV appears.
+   Stop a fresh test session, delete it and verify another session can start.
+9. Run the declared one-hour corpus on both supported hardware profiles and record
    WER, latency, RSS, queue limits and typing responsiveness. Only then decide
    whether the bundled model/profile meets the approved product requirements.
 

@@ -11,6 +11,7 @@ own commit and date; they do not certify a later build.
 | Document | Purpose |
 | --- | --- |
 | [Architecture](../ARCHITECTURE.md) | Desktop/mobile ownership, native boundaries and current gaps |
+| [Data safety tracker](engineering/data-safety-tracker.md) | Editor, draft, sync, caption and dependency issues, local results and release checks |
 | [Desktop vocabulary and reading](planning/desktop-vocab-reading.md) | Bundled offline Desktop translation, local Vocab protocol, favorites and verification |
 | [Rich document copy](planning/desktop-rich-document-copy.md) | Readable copy, explicit Markdown source, native table/images and receiver acceptance |
 | [Mermaid Gantt rendering](engineering/mermaid-gantt-rendering.md) | Gantt compatibility boundary, root cause, source integrity, error lifecycle and regression evidence |

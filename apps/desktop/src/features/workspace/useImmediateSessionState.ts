@@ -5,8 +5,8 @@ import { useCallback, useRef, useState, type SetStateAction } from "react";
  * must see earlier mutations even when React batches their renders in one task.
  * Mutations belong to event/completion handlers, never render or state updaters.
  */
-export function useImmediateSessionState<T>(initial: T) {
-  const [value, projectValue] = useState(initial);
+export function useImmediateSessionState<T>(initial: T | (() => T)) {
+  const [value, projectValue] = useState<T>(initial);
   const current = useRef(value);
   const setValue = useCallback((update: SetStateAction<T>) => {
     const next = typeof update === "function"

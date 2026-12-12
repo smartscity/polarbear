@@ -2,6 +2,7 @@ import { AppUpdateControl } from "./features/update/AppUpdateControl";
 import { UpdateSession } from "./features/update/updateSession";
 import { tauriUpdatePort } from "./features/update/tauriUpdateAdapter";
 import { useRepositoryWorkflow } from "./features/repository/useRepositoryWorkflow";
+import { DraftRecoveryDialog } from "./features/workspace/components/DraftRecoveryDialog";
 import { RepositoryWorkflowDialogs } from "./features/repository/RepositoryWorkflowDialogs";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { findNext, findPrevious, openSearchPanel } from "@codemirror/search";
@@ -465,6 +466,8 @@ export function App() {
     command: AppCommand,
     payload?: AppCommandPayload,
   ) => {
+      // A save shortcut during asynchronous recovery must never target the tab behind the dialog.
+      if (documentSession.draftRecovery.drafts.length && command !== "app.quit") return;
       if (!getCommandState(command, commandRuntimeContext).enabled) {
         return;
       }
@@ -884,6 +887,8 @@ export function App() {
                   <>
                     {viewMode === "edit" || viewMode === "split" ? (
                       <MarkdownEditor
+                        key={documentSession.activeEditor?.key}
+                        history={documentSession.activeEditor}
                         markdownContent={markdownContent}
                         onClipboardStatus={setStatusMessage}
                         onCommand={executeCommand}
@@ -899,6 +904,8 @@ export function App() {
                     ) : null}
                     {viewMode === "live" ? (
                       <TyporaLiveEditor
+                        key={documentSession.activeEditor?.key}
+                        history={documentSession.activeEditor}
                         activeFileId={activeRelativePath}
                         onClipboardStatus={setStatusMessage}
                         markdownContent={markdownContent}
@@ -955,7 +962,10 @@ export function App() {
           onConfirm={insertCodeFence}
         />
       ) : null}
-      <RepositoryWorkflowDialogs workflow={repository} />
+      <RepositoryWorkflowDialogs workflow={repository} onCopy={documentSession.openDetachedCopy} />
+      {documentSession.draftRecovery.drafts.length > 0 && (
+        <DraftRecoveryDialog key={documentSession.draftRecovery.drafts[0].id} recovery={documentSession.draftRecovery} />
+      )}
       {externalDocumentChange ? (
         <ExternalFileChangedDialog
           path={externalDocumentChange.relativePath}

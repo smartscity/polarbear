@@ -12,6 +12,9 @@ const ENUMERATION_ENTRIES: usize = 10_000;
 const ENUMERATION_PAGES: usize = 100;
 
 pub(super) fn bytes(response: Response, limit: usize) -> Result<Vec<u8>, String> {
+    if response.status().is_redirection() {
+        return Err("Provider redirected the request. Check the configured host.".into());
+    }
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)

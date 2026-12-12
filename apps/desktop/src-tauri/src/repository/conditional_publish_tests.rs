@@ -219,8 +219,7 @@ impl GitlabSyncFixture {
             &local,
             &remote,
             "frozen-head",
-            true,
-            false,
+            super::model::SyncMode::Sync,
         )
     }
 }
@@ -333,7 +332,13 @@ impl super::sync_coordinator::SyncIo for GitlabSyncFixture {
         self.publications += 1;
         receipt.map(super::sync_coordinator::PublishedCommit::ChangedPaths)
     }
-    fn checkpoint(&mut self, baseline: &Manifest, _: &str, complete: bool) -> Result<(), String> {
+    fn checkpoint(
+        &mut self,
+        baseline: &Manifest,
+        _: &str,
+        complete: bool,
+        _: Option<&str>,
+    ) -> Result<(), String> {
         if self.fail_checkpoint {
             return Err("checkpoint unavailable".into());
         }

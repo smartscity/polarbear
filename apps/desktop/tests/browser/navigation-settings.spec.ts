@@ -2,6 +2,19 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { nativeFixture, menuItem, recentMenuEntries } from "./fixtures/native";
 
+async function configureShortcuts(page: Page, overrides: Record<string, string> = {}) {
+  // Repository commands have no menu accelerators. A visible binding in the same settings
+  // commit lets us wait for React to apply the shortcuts after the database write resolves.
+  await page.evaluate(async (bindings) => {
+    const path = "/src/shared/settings/userSettings.ts";
+    await (await import(path)).updateUserSettings({ keybindings: { "view.resetZoom": "Mod+Alt+0", ...bindings } });
+  }, overrides);
+  await expect.poll(() => page.evaluate(() => {
+    const menu = (window as any).__nativeMenu?.items?.find((item: any) => item.id === "view");
+    return menu?.items?.find((item: any) => item.id === "view.resetZoom")?.accelerator;
+  })).toBe("CmdOrCtrl+Alt+0");
+}
+
 async function reloadFixture(page: Page) {
   await nativeFixture(page);
   await page.addInitScript(() => {
@@ -9,8 +22,10 @@ async function reloadFixture(page: Page) {
     Object.assign(window, { __diskVersion: "initial", __reads: [] });
     runtime.invoke = (command: string, args: any) => {
       if (command === "repository_get_account") return Promise.resolve({ provider: "github", login: "fixture" });
-      if (command === "repository_get_workspace_binding") return Promise.resolve({ provider: "github", owner: "fixture", repo: "fixture", branch: "main", manifest: {} });
-      if (command === "repository_sync_now") return Promise.resolve({ conflicts: [] });
+      const binding = { provider: "github", workspaceRef: "/test", owner: "fixture", repo: "fixture", branch: "main", remotePath: "/", manifest: {} };
+      if (command === "repository_get_workspace_binding") return Promise.resolve({ ...binding, workspaceRef: args.workspaceRef });
+      if (command === "repository_get_sync_status") return Promise.resolve({ binding, planId: "reviewed", changes: [{ path: "Reload.md", action: "download" }], conflicts: [] });
+      if (command === "repository_sync_now") return Promise.resolve({ binding, changes: [], conflicts: [] });
       if (command === "get_markdown_file_revision") {
         (window as any).__watchStarted = true;
         return Promise.resolve({ exists: true, watchToken: (window as any).__diskVersion });
@@ -214,10 +229,7 @@ test("reset cancels a queued zoom gesture and keeps the header inside the viewpo
   await nativeFixture(page);
   await page.goto("/");
   await expect(page.locator(".app-zoom-canvas")).toBeVisible();
-  await page.evaluate(async () => {
-    const path = "/src/shared/settings/userSettings.ts";
-    await (await import(path)).updateUserSettings({ keybindings: { "view.resetZoom": "Mod+Alt+0" } });
-  });
+  await configureShortcuts(page);
   await page.evaluate(() => {
     const target = document.querySelector(".app-zoom-canvas")!;
     target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -200, clientX: 350, clientY: 200 }));
@@ -275,9 +287,8 @@ test("repository connection retries a secure write failure and preserves the emp
       if (command === "repository_list_repositories") return Promise.resolve([]);
       return invoke(command, args);
     };
-    const path = "/src/shared/settings/userSettings.ts";
-    await (await import(path)).updateUserSettings({ keybindings: { "repository.connectGithub": "Mod+Alt+Shift+C", "repository.disconnectGithub": "Mod+Alt+Shift+D" } });
   });
+  await configureShortcuts(page, { "repository.connectGithub": "Mod+Alt+Shift+C", "repository.disconnectGithub": "Mod+Alt+Shift+D" });
   await page.keyboard.press("ControlOrMeta+Alt+Shift+D");
   await expect(page.locator(".workspace-status")).toContainText("Disconnected cloud sync");
   await page.keyboard.press("ControlOrMeta+Alt+Shift+C");
@@ -302,9 +313,8 @@ test("repository status failure stays visible and can be retried without changin
     const invoke = runtime.invoke;
     runtime.invoke = (command: string, args: any) => command === "repository_get_sync_status"
       ? Promise.reject(new Error("Fixture status unavailable")) : invoke(command, args);
-    const path = "/src/shared/settings/userSettings.ts";
-    await (await import(path)).updateUserSettings({ keybindings: { "repository.viewSyncStatus": "Mod+Alt+Shift+S" } });
   });
+  await configureShortcuts(page, { "repository.viewSyncStatus": "Mod+Alt+Shift+S" });
   await page.keyboard.press("ControlOrMeta+Alt+Shift+S");
   await expect(page.getByRole("dialog")).toContainText("Fixture status unavailable");
   await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
@@ -548,6 +558,7 @@ test("preserves edits made while synchronization reloads a clean document", asyn
   await reloadFixture(page);
   const editor = page.locator(".editor-workspace .cm-content").first();
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Sync", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__reads.length)).toBe(1);
   await editor.click(); await page.keyboard.type("typed during reload ");
   await page.evaluate(() => (window as any).__reads[0].resolve());
@@ -575,6 +586,7 @@ test("reloads an accepted dirty snapshot and clears only its dirty marker", asyn
 test("reports sync reload failures without declaring success or changing the buffer", async ({ page }) => {
   await reloadFixture(page);
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Sync", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__reads.length)).toBe(1);
   await page.evaluate(() => (window as any).__reads[0].reject(new Error("Disk read denied")));
   await expect(page.locator(".workspace-status")).toContainText("Disk read denied");
@@ -719,7 +731,7 @@ test("does not start a second save or synchronize while a document save is pendi
     Object.assign(window, { __saveCount: 0, __remoteSyncCount: 0 });
     runtime.invoke = (command: string, args: any) => {
       if (command === "repository_get_account") return Promise.resolve({ provider: "github", login: "fixture" });
-      if (command === "repository_get_workspace_binding") return Promise.resolve({ provider: "github", owner: "fixture", repo: "fixture", branch: "main", manifest: {} });
+      if (command === "repository_get_workspace_binding") return Promise.resolve({ workspaceRef: args.workspaceRef, provider: "github", owner: "fixture", repo: "fixture", branch: "main", manifest: {} });
       if (command === "repository_sync_now") { (window as any).__remoteSyncCount++; return Promise.resolve({ conflicts: [] }); }
       if (command === "save_markdown_file") {
         (window as any).__saveCount++;
@@ -1091,19 +1103,24 @@ for (const reopen of [false, true]) test(`Save As completion preserves target re
   });
   await page.goto("/tests/browser/navigation.html?documents");
   await expect.poll(() => page.evaluate(() => Boolean((window as any).__documents))).toBe(true);
-  await page.evaluate(() => (window as any).__documents.openMarkdownPath("/saved/Source.md"));
-  const source = await page.evaluate(() => (window as any).__documents.activeFileId);
+  const openSavedFile = async (name: string) => {
+    await page.evaluate((path) => (window as any).__documents.openMarkdownPath(path), "/saved/" + name);
+    await expect.poll(() => page.evaluate(() => (window as any).__documents.activeRelativePath)).toBe(name);
+    return page.evaluate(() => (window as any).__documents.activeFileId);
+  };
+  const source = await openSavedFile("Source.md");
   await page.evaluate(() => { void (window as any).__documents.saveActiveFileAs(); });
   await expect.poll(() => page.evaluate(() => typeof (window as any).__finishSaveAs)).toBe("function");
   await page.evaluate(async (id) => { const s=(window as any).__documents; await s.closeTab(id); await s.saveActiveFileAs(); }, source);
   expect(await page.evaluate(() => (window as any).__writes)).toBe(1);
   expect(await page.evaluate((id) => (window as any).__documents.openFileIds.includes(id), source)).toBe(true);
-  await page.evaluate(() => (window as any).__documents.openMarkdownPath("/saved/Target.md"));
-  const target = await page.evaluate(() => (window as any).__documents.activeFileId);
+  const target = await openSavedFile("Target.md");
   await page.evaluate((id) => (window as any).__documents.closeTab(id), target);
+  await expect.poll(() => page.evaluate((id) => (window as any).__documents.openFileIds.includes(id), target)).toBe(false);
   if (reopen) {
-    await page.evaluate(() => (window as any).__documents.openMarkdownPath("/saved/Target.md"));
+    await openSavedFile("Target.md");
     await page.evaluate(() => (window as any).__documents.updateActiveDocument("reopened unsaved buffer"));
+    await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("reopened unsaved buffer");
   }
   await page.evaluate(() => (window as any).__finishSaveAs());
   await expect.poll(() => page.evaluate((id) => (window as any).__documents.openFileIds.includes(id), source)).toBe(false);
@@ -1118,12 +1135,16 @@ test("accepted uploads with pending remote confirmation remain visible and retry
   await page.evaluate(() => {
     const runtime=(window as any).__TAURI_INTERNALS__, invoke=runtime.invoke;
     runtime.invoke=(command:string,args:any) => {
-      if (command === "repository_sync_now") return Promise.resolve({ conflicts: [], localChanges: 0, remoteChanged: true, account: { provider: "gitlab", login: "fixture" }, binding: { provider: "gitlab", owner: "fixture", repo: "fixture", branch: "main", manifest: {}, hasSynced: true, lastSyncCommitSha: null } });
+      const binding = { provider: "gitlab", workspaceRef: "/test", owner: "fixture", repo: "fixture", branch: "main", remotePath: "/", manifest: {}, hasSynced: true, lastSyncCommitSha: null };
+      if (command === "repository_get_workspace_binding") return Promise.resolve(binding);
+      if (command === "repository_get_sync_status") return Promise.resolve({ binding, conflicts: [], changes: [{ path: "Reload.md", action: "upload" }], planId: "gitlab" });
+      if (command === "repository_sync_now") return Promise.resolve({ conflicts: [], changes: [], planId: null, localChanges: 0, remoteChanged: true, account: { provider: "gitlab", login: "fixture" }, binding });
       if (command === "load_markdown_file") return Promise.resolve({ markdownContent: "# Opened document\n\nContent.", revision: "fixture" });
       return invoke(command,args);
     };
   });
   await page.getByRole("button", { name: "Sync now", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Sync", exact: true }).click();
   await expect(page.locator(".workspace-status")).toContainText("Sync again to check");
   await expect(page.getByRole("dialog")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sync now", exact: true }).last()).toBeEnabled();

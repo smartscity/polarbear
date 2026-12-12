@@ -15,6 +15,136 @@ fn service() -> CaptionService {
     }
 }
 
+fn attach_worker(service: &CaptionService) -> std::sync::mpsc::Sender<Result<(), &'static str>> {
+    let (sender, done) = std::sync::mpsc::channel();
+    *service.run.lock().unwrap() = Some(runtime::Run {
+        cancel: Default::default(),
+        done,
+    });
+    sender
+}
+
+#[test]
+fn deleting_the_last_stopped_session_retires_only_the_committed_history() {
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    let other = service.with_store(|db| db.create("system")).unwrap();
+    service.delete_session(&other).unwrap();
+    assert_eq!(
+        service.delete_session(&id).unwrap_err().code,
+        "caption.sessionActive"
+    );
+    service.accept_final(&id, 1, 0, 200, "Test").unwrap();
+    service.stop_serialized().unwrap();
+    let database = service.database.lock().unwrap().take();
+    assert_eq!(
+        service.delete_session(&id).unwrap_err().code,
+        "caption.storageFailed"
+    );
+    *service.database.lock().unwrap() = database;
+    assert_eq!(service.live_snapshot().unwrap().segments.len(), 1);
+    service.delete_session(&id).unwrap();
+    let snapshot = service.live_snapshot().unwrap();
+    assert!(snapshot.status.session_id.is_none());
+    assert!(snapshot.segments.is_empty());
+    assert!(service.with_store(|db| db.list("", 0)).unwrap().is_empty());
+    // Installer preparation and the next Start both drain the previous run.
+    service.stop_serialized().unwrap();
+    service.stop(false).unwrap();
+    assert_ne!(service.with_store(|db| db.create("system")).unwrap(), id);
+}
+
+#[test]
+fn repeated_pause_or_stop_neither_duplicates_intervals_nor_revives_ended_sessions() {
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    let sender = attach_worker(&service);
+    service
+        .stop_with(true, Duration::ZERO, || sender.send(Ok(())).unwrap())
+        .unwrap();
+    let paused_at = *service.paused_at.lock().unwrap();
+    service.stop(true).unwrap();
+    assert_eq!(*service.paused_at.lock().unwrap(), paused_at);
+    assert_eq!(service.with_store(|db| db.interval_count(&id)).unwrap(), 1);
+    assert_eq!(
+        service.delete_session(&id).unwrap_err().code,
+        "caption.sessionActive"
+    );
+    service.stop_serialized().unwrap();
+    service.stop_serialized().unwrap();
+    service.stop(true).unwrap();
+    assert_eq!(service.live_snapshot().unwrap().status.state, "stopped");
+    assert_eq!(service.with_store(|db| db.interval_count(&id)).unwrap(), 2);
+    assert!(service.paused_at.lock().unwrap().is_none());
+}
+
+#[test]
+fn worker_failure_during_drain_cannot_be_acknowledged_as_stopped_or_paused() {
+    for pause in [true, false] {
+        let service = service();
+        let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+        let sender = attach_worker(&service);
+        let error = service
+            .stop_with(pause, Duration::ZERO, || {
+                service.fail_session(&id, "finalizationTimeout").unwrap();
+                sender.send(Err("finalizationTimeout")).unwrap();
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "caption.finalizationTimeout");
+        service.stop_serialized().unwrap();
+        let snapshot = service.live_snapshot().unwrap();
+        assert_eq!(snapshot.status.state, "failed");
+        assert_eq!(
+            snapshot.status.error.as_deref(),
+            Some("finalizationTimeout")
+        );
+        assert!(service.paused_at.lock().unwrap().is_none());
+        let row = service.with_store(|db| db.list("", 0)).unwrap().remove(0);
+        assert_eq!(row.status, "failed");
+        assert!(row.ended_at.is_some());
+        assert_eq!(service.with_store(|db| db.interval_count(&id)).unwrap(), 1);
+    }
+}
+
+#[test]
+fn spontaneous_failure_can_be_reaped_without_blocking_the_next_session() {
+    let service = service();
+    let id = service.live_snapshot().unwrap().status.session_id.unwrap();
+    let sender = attach_worker(&service);
+    service.fail_session(&id, "deviceLost").unwrap();
+    sender.send(Err("deviceLost")).unwrap();
+    service.stop_with(false, Duration::ZERO, || {}).unwrap();
+    assert!(service.run.lock().unwrap().is_none());
+    assert_eq!(service.live_snapshot().unwrap().status.state, "failed");
+    service.delete_session(&id).unwrap();
+    service.stop_serialized().unwrap();
+}
+
+#[test]
+fn timeout_retains_the_worker_and_a_disconnect_fails_the_pending_session() {
+    let service = service();
+    let sender = attach_worker(&service);
+    let error = service.stop_with(false, Duration::ZERO, || {}).unwrap_err();
+    assert_eq!(error.code, "caption.finalizationTimeout");
+    assert!(service
+        .run
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .cancel
+        .load(Ordering::Acquire));
+    let error = service
+        .stop_with(false, Duration::ZERO, || drop(sender))
+        .unwrap_err();
+    assert_eq!(error.code, "caption.engineFailed");
+    assert_eq!(service.live_snapshot().unwrap().status.state, "failed");
+    assert_eq!(
+        service.with_store(|db| db.list("", 0)).unwrap()[0].status,
+        "failed"
+    );
+}
+
 #[test]
 fn final_commit_and_partial_are_one_projection_without_text_deduplication() {
     let service = service();

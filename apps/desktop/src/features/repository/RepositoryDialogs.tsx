@@ -4,8 +4,10 @@ import type {
   RepositoryBinding,
   RepositoryInfo,
   RepositoryProvider,
-  RepositorySyncStatus
+  SyncChange
 } from "./repositoryApi";
+import { ConflictComparison, type OpenSyncCopy } from "./ConflictComparison";
+import { canApply, type SyncReview } from "./syncReview";
 import { repositoryProviderLabel } from "./repositoryApi";
 import { useI18n } from "../../shared/i18n/I18nProvider";
 
@@ -302,71 +304,76 @@ export function RepositoryOperationDialog({
   );
 }
 
+const actionLabels: Record<SyncChange["action"], string> = {
+  upload: "cloud.planUpload", download: "cloud.planDownload", deleteLocal: "cloud.planDeleteLocal",
+  deleteRemote: "cloud.planDeleteRemote", conflict: "cloud.planConflict",
+};
+
 export function RepositorySyncStatusDialog({
-  status,
-  onClose,
-  onSync
+  review, onClose, onSync, onCheck, onCopy,
 }: {
-  status: RepositorySyncStatus;
+  review: SyncReview;
+  onCopy: OpenSyncCopy;
   onClose: () => void;
   onSync: () => void;
+  onCheck: () => void;
 }) {
   const { t } = useI18n();
-  const binding = status.binding;
-
+  const { status, mode, notice } = review;
+  const { binding, changes, conflicts, excludedPaths = [] } = status;
+  const [selected, setSelected] = useState("");
+  const copies = useMemo(() => new Map(status.conflictCopies?.map(copy => [copy.path, copy])), [status]);
+  const comparison = copies.get(selected);
+  const confirm = mode === "pull" ? "cloud.downloadRemote" : mode === "push" ? "cloud.uploadLocal" : "common.sync";
   return (
-    <section className="create-dialog-overlay" role="dialog" aria-modal="true">
-      <div className="create-dialog repository-dialog">
+    <section className="create-dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="sync-review-title">
+      <div className="create-dialog repository-dialog sync-review">
         <header>
-          <h2>{t("cloud.statusTitle")}</h2>
-          <p>
-            {t("cloud.provider")}: {binding ? repositoryProviderLabel(binding.provider) : t("cloud.notLinked")}
-          </p>
+          <h2 id="sync-review-title">{t("cloud.review")}</h2>
+          {notice && <p role="status">{notice}</p>}
         </header>
-        <dl className="repository-status-grid">
+        {binding && <dl className="repository-status-grid">
+          <dt>{t("cloud.localFolder")}</dt><dd>{binding.workspaceRef}</dd>
           <dt>{t("cloud.account")}</dt>
-          <dd>{status.account?.login ?? t("cloud.notConnected")}</dd>
+          <dd>{repositoryProviderLabel(binding.provider)} · {status.account?.login ?? t("cloud.notConnected")}</dd>
           <dt>{t("cloud.repository")}</dt>
-          <dd>{binding ? `${binding.owner}/${binding.repo}` : t("cloud.notLinked")}</dd>
-          <dt>{t("cloud.branch")}</dt>
-          <dd>{binding?.branch ?? "-"}</dd>
-          <dt>{t("cloud.remoteFolder")}</dt>
-          <dd>{binding?.remotePath ?? "-"}</dd>
-          <dt>{t("cloud.lastSync")}</dt>
-          <dd>{formatSyncTime(binding?.lastSyncAt)}</dd>
-          <dt>{t("cloud.localChanges")}</dt>
-          <dd>{status.localChanges}</dd>
-          <dt>{t("cloud.remoteChanged")}</dt>
-          <dd>{status.remoteChanged ? t("cloud.yes") : t("cloud.no")}</dd>
-          <dt>{t("cloud.conflicts")}</dt>
-          <dd>{status.conflicts.length}</dd>
-        </dl>
-        {status.conflicts.length > 0 ? (
-          <ul className="repository-conflicts">
-            {status.conflicts.map((conflict) => (
-              <li key={conflict}>{conflict}</li>
+          <dd>{binding.baseUrl && <span>{binding.baseUrl} · </span>}{binding.owner}/{binding.repo}</dd>
+          <dt>{t("cloud.branch")}</dt><dd>{binding.branch}</dd>
+          <dt>{t("cloud.remoteFolder")}</dt><dd>{binding.remotePath || "/"}</dd>
+        </dl>}
+        {excludedPaths.length > 0 && (
+          <details className="sync-plan">
+            <summary>{t("cloud.excluded", { count: excludedPaths.length })}</summary>
+            <ol>{excludedPaths.map(path => <li key={path}><bdi>{path}</bdi></li>)}</ol>
+          </details>
+        )}
+        {changes.length > 0 ? <div className="sync-plan">
+          <strong>{t("cloud.fileCount", { count: changes.length })}</strong>
+          <ol aria-label={t("cloud.review")}>
+            {changes.map(({ path, action }) => (
+              <li key={path} data-action={action}>
+                <span>{t(actionLabels[action])}</span>
+                <div><bdi>{path}</bdi>
+                  {copies.has(path) && <button type="button" aria-expanded={selected === path}
+                    onClick={() => setSelected(selected === path ? "" : path)}>
+                    {t(selected === path ? "cloud.hideComparison" : "cloud.compare")}
+                  </button>}
+                </div>
+              </li>
             ))}
-          </ul>
-        ) : null}
+          </ol>
+        </div> : !notice && !conflicts.length && <p>{t("cloud.noChanges")}</p>}
+        {conflicts.length > 0 && !changes.length && !notice && <p role="alert">{conflicts.join(", ")}</p>}
+        {conflicts.length > 0 && changes.some(change => change.action === "conflict") &&
+          <p role="alert">{t("cloud.resolveConflict")}</p>}
+        {comparison && <ConflictComparison copy={comparison} onCopy={onCopy} />}
         <footer>
-          {binding ? (
-            <button type="button" onClick={onSync}>
-              {t("common.sync")}
-            </button>
-          ) : null}
-          <button type="button" onClick={onClose}>
-            {t("common.close")}
-          </button>
+          {canApply(status)
+            ? <button type="button" onClick={onSync}>{t(confirm)}</button>
+            : <button type="button" onClick={onCheck}>{t("cloud.checkAgain")}</button>}
+          <button type="button" onClick={onClose}>{t("common.close")}</button>
         </footer>
       </div>
     </section>
   );
-}
-
-function formatSyncTime(timestamp?: number | null): string {
-  if (!timestamp) {
-    return "-";
-  }
-
-  return new Date(timestamp * 1000).toLocaleString();
 }

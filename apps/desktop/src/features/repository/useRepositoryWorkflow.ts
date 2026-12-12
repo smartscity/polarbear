@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { randomId } from "../../shared/platform/randomId";
+import { useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useI18n } from "../../shared/i18n/I18nProvider";
 import { useEventCallback } from "../../shared/hooks/useEventCallback";
 import { errorMessage } from "../../shared/tauri/invokeTauri";
@@ -6,12 +7,13 @@ import { chooseWorkspaceFolder } from "../workspace/tauriWorkspaceAdapter";
 import { useRepositoryIdentity } from "./useRepositoryIdentity";
 import { useRepositorySyncProgress } from "./useRepositorySyncProgress";
 import {
-  connectRepositoryProvider, disconnectRepositoryProvider, getRepositoryAccount,
+  connectRepositoryProvider, disconnectRepositoryProvider, discardSyncPreview, getRepositoryAccount,
   getRepositorySyncStatus, getWorkspaceRepositoryBinding, linkWorkspaceToRepository,
   listRepositories, pullWorkspace, pushWorkspace, repositoryProviderLabel,
   syncWorkspaceNow, isRepositoryCleanupPending,
-  type RepositoryAccount, type RepositoryInfo, type RepositoryProvider, type RepositorySyncStatus,
+  type RepositoryAccount, type RepositoryInfo, type RepositoryProvider, type RepositorySyncProgress, type SyncMode,
 } from "./repositoryApi";
+import { canApply, sameDestination, type SyncReview } from "./syncReview";
 
 type RepositoryWorkflowOptions = {
   workspaceRoot: string;
@@ -33,8 +35,7 @@ export function useRepositoryWorkflow({
   const saveDirtyDocumentsForWorkspace = documents.saveDirty;
   const reloadWorkspaceAfterDownload = documents.reload;
   const [repositories, setRepositories] = useState<RepositoryInfo[]>([]);
-  const [repositorySyncStatus, setRepositorySyncStatus] =
-    useState<RepositorySyncStatus | null>(null);
+  const [review, setReview] = useState<SyncReview | null>(null);
   const [repositoryDialog, setRepositoryDialog] = useState<
     "connect" | "link" | "status" | "operation" | null
   >(null);
@@ -55,25 +56,28 @@ export function useRepositoryWorkflow({
   const [isRepositoryBusy, setIsRepositoryBusy] = useState(false);
   const repositoryBusyRef = useRef(false);
   const statusScope = useMemo(() => ({ workspaceRoot, active: false }), [workspaceRoot]);
-  const statusRequestRef = useRef<typeof statusScope | null>(null);
+  const operationRef = useRef<string | null>(null);
+  const pendingPlan = useRef<string | null>(null);
+  const releasePlan = () => {
+    discardSyncPreview(pendingPlan.current);
+    pendingPlan.current = null;
+  };
   useLayoutEffect(() => {
     statusScope.active = true;
     setRepositoryDialog((current) => current === "status" || current === "operation" ? null : current);
-    setRepositorySyncStatus(null);
-    if (!repositoryBusyRef.current && statusRequestRef.current && statusRequestRef.current !== statusScope) {
+    setReview(null);
+    setRepositoryOperation((current) => ({ ...current, message: "", isBusy: false, status: "idle" }));
+    if (operationRef.current) {
+      operationRef.current = null;
+      repositoryBusyRef.current = false;
       setIsRepositoryBusy(false);
-      setRepositoryOperation((current) => ({ ...current, message: "", isBusy: false, status: "idle" }));
     }
-    return () => { statusScope.active = false; };
+    return () => { statusScope.active = false; releasePlan(); };
   }, [statusScope]);
   const { repositoryAccount, repositoryBinding, repositoryCleanupPending, markRepositoryCleanupPending, setRepositoryAccount, setRepositoryBinding } =
     useRepositoryIdentity(workspaceRoot, setStatusMessage);
-  const handleRepositorySyncProgress = useCallback((payload: {
-    phase: string;
-    message: string;
-    current?: number | null;
-    total?: number | null;
-  }) => {
+  const handleRepositorySyncProgress = useEventCallback((payload: RepositorySyncProgress) => {
+    if (payload.workspaceRef !== workspaceRoot || !payload.operationId || payload.operationId !== operationRef.current) return;
     const count =
       payload.current != null && payload.total != null && payload.total > 0
         ? ` (${payload.current}/${payload.total})`
@@ -84,7 +88,7 @@ export function useRepositoryWorkflow({
       isBusy: true,
       status: "busy",
     }));
-  }, []);
+  });
   const handleRepositoryProgressError = useEventCallback(() => {
     setStatusMessage(t("status.syncProgressUnavailable"));
   });
@@ -238,6 +242,11 @@ export function useRepositoryWorkflow({
     baseUrl?: string | null;
   }) => {
     const syncWorkspaceRoot = repositoryLinkWorkspaceRoot || workspaceRoot;
+    if (syncWorkspaceRoot !== workspaceRoot || !statusScope.active) {
+      setRepositoryDialog(null);
+      setStatusMessage(t("cloud.targetChanged"));
+      return;
+    }
     if (!syncWorkspaceRoot) {
       setStatusMessage(t("status.openWorkspaceBeforeCloud"));
       return;
@@ -251,24 +260,20 @@ export function useRepositoryWorkflow({
         workspaceRef: syncWorkspaceRoot,
         ...params,
       });
+      if (!statusScope.active) return;
       setRepositoryBinding(binding);
       setRepositoryLinkWorkspaceRoot("");
-      const status = await getRepositorySyncStatus({
-        workspaceRef: syncWorkspaceRoot,
-        dirty: false,
-      });
-      setRepositorySyncStatus(status);
-      setRepositoryDialog("status");
-      setStatusMessage(t("status.cloudReady", {
-        repository: `${binding.owner}/${binding.repo}`,
-      }));
+      setRepositoryDialog(null);
+      setStatusMessage(t("status.cloudReady", { repository: binding.owner + "/" + binding.repo }));
+      await runRepositorySyncAction("sync", undefined, false);
     } catch (error) {
+      if (!statusScope.active) return;
       const message = repositoryErrorMessage(error);
       setRepositoryError(message);
       setRepositoryDialog("link");
       setStatusMessage(message);
     } finally {
-      setIsRepositoryBusy(false);
+      if (statusScope.active || !operationRef.current) setIsRepositoryBusy(false);
     }
   };
 
@@ -298,127 +303,107 @@ export function useRepositoryWorkflow({
     return { account, binding, workspaceRoot };
   };
 
-  const refreshSyncStatus = async () => {
-    statusRequestRef.current = statusScope;
-    showRepositoryOperation(
-      t("status.checkingCloudSyncTitle"),
-      t("status.checkingCloudSyncMessage"),
-      true,
-    );
-    setIsRepositoryBusy(true);
+  // Commands only request a preview. Only the displayed, still-current review can authorize IO.
+  const runRepositorySyncAction = async (mode: SyncMode, approved?: SyncReview, saveFirst = true) => {
+    if (!statusScope.active || repositoryBusyRef.current) return;
+    if (approved && (review !== approved || !canApply(approved.status) ||
+      approved.mode !== mode || approved.status.binding?.workspaceRef !== workspaceRoot)) return;
 
+    if (approved) pendingPlan.current = null;
+    else releasePlan();
+    const operationId = randomId();
+    operationRef.current = operationId;
+    const current = () => statusScope.active && operationRef.current === operationId;
+    repositoryBusyRef.current = true;
+    setIsRepositoryBusy(true);
+    setReview(null);
+    setRepositoryDialog(null);
+    const action = mode === "push" ? "syncUploading" : mode === "pull" ? "syncDownloading" : "syncing";
+    const title = t("status." + action + "Title");
+    showRepositoryOperation(t("status.checkingCloudSyncTitle"), t("status.checkingCloudSyncMessage"), true);
     try {
       const context = await resolveRepositoryContext();
-      if (!context) {
+      if (!context || !current()) return;
+      if (context.binding.workspaceRef !== workspaceRoot) throw new Error(t("cloud.targetChanged"));
+
+      const preview = async (notice?: string) => {
+        const dirty = dirtyDocumentIdsForWorkspace(workspaceRoot).length > 0;
+        const status = await getRepositorySyncStatus({ workspaceRef: workspaceRoot, dirty, mode, operationId });
+        if (!current()) return discardSyncPreview(status.planId);
+        if (!sameDestination(context.binding, status.binding)) {
+          discardSyncPreview(status.planId);
+          throw new Error(t("cloud.targetChanged"));
+        }
+        pendingPlan.current = status.planId;
+        setReview({ mode, status, notice: dirty ? t("status.syncPausedUnsaved") : notice });
+        setRepositoryDialog("status");
+      };
+
+      if (!approved) {
+        if (saveFirst && !await saveDirtyDocumentsForWorkspace(workspaceRoot)) {
+          if (current()) setStatusMessage((previous) => t("status.syncPausedUnsaved") + " " + previous);
+          return;
+        }
+        if (current()) await preview();
         return;
       }
-      const status = await getRepositorySyncStatus({
-        workspaceRef: context.workspaceRoot,
-        dirty: dirtyDocumentIdsForWorkspace(context.workspaceRoot).length > 0,
-      });
-      if (!statusScope.active) return;
-      setRepositorySyncStatus(status);
-      setRepositoryAccount(status.account ?? null);
+
+      const planId = approved.status.planId;
+      if (!planId || !sameDestination(context.binding, approved.status.binding) ||
+        dirtyDocumentIdsForWorkspace(workspaceRoot).length > 0) {
+        await preview(t("cloud.targetChanged"));
+        return;
+      }
+      showRepositoryOperation(title, t("status." + action + "Message"), true);
+      const apply = mode === "pull" ? pullWorkspace : mode === "push" ? pushWorkspace : syncWorkspaceNow;
+      const status = await apply({ workspaceRef: workspaceRoot, dirty: false, mode, operationId, planId })
+        .catch(async (error: unknown) => {
+          if (current() && repositoryErrorMessage(error) === "Sync preview changed. Review the latest changes before syncing.") {
+            await preview(t("cloud.targetChanged"));
+            return null;
+          }
+          throw error;
+        });
+      if (!current() || !status) return;
+      if (!sameDestination(context.binding, status.binding)) throw new Error(t("cloud.targetChanged"));
       setRepositoryBinding(status.binding ?? null);
-      setRepositoryDialog("status");
+      const localConflict = mode !== "push" && !status.conflicts.length &&
+        await reloadWorkspaceAfterDownload(workspaceRoot);
+      if (!current()) return;
+      const message = localConflict ? t("status.syncReloadPreserved")
+        : status.conflicts.length ? t("status.syncConflicts", { count: status.conflicts.length })
+        : status.remoteChanged ? t("status.syncPendingConfirmation")
+        : t("status.operationCompleted", { operation: title });
+      if (status.conflicts.length || status.remoteChanged) {
+        setReview({ mode, status, notice: message });
+        setRepositoryDialog("status");
+      }
+      setRepositoryOperation({ title, message, isBusy: false,
+        status: localConflict || status.conflicts.length ? "error" : "success" });
+      setStatusMessage(message);
     } catch (error) {
-      if (!statusScope.active) return;
+      if (!current()) return;
       const message = repositoryErrorMessage(error);
       showRepositoryOperation(t("cloud.statusTitle"), message, false);
       setStatusMessage(message);
     } finally {
-      if (statusScope.active) {
+      if (approved) discardSyncPreview(approved.status.planId);
+      if (current()) {
+        operationRef.current = null;
+        repositoryBusyRef.current = false;
         setIsRepositoryBusy(false);
-        setRepositoryOperation((current) => current.isBusy
-          ? { ...current, message: "", isBusy: false, status: "idle" }
-          : current);
+        setRepositoryOperation((operation) => operation.isBusy
+          ? { ...operation, message: "", isBusy: false, status: "idle" }
+          : operation);
       }
-      if (statusRequestRef.current === statusScope) statusRequestRef.current = null;
     }
   };
 
-  const runRepositorySyncAction = async (action: "pull" | "push" | "sync") => {
-    if (repositoryBusyRef.current) {
-      setStatusMessage(t("status.cloudBusy"));
-      return;
-    }
-    const operation =
-      action === "push"
-        ? { title: t("status.syncUploadingTitle"), message: t("status.syncUploadingMessage") }
-        : action === "pull"
-          ? { title: t("status.syncDownloadingTitle"), message: t("status.syncDownloadingMessage") }
-          : { title: t("status.syncingTitle"), message: t("status.syncingMessage") };
-    showRepositoryOperation(operation.title, operation.message, true);
-    repositoryBusyRef.current = true;
-    setIsRepositoryBusy(true);
-
-    try {
-      const context = await resolveRepositoryContext();
-      if (!context) {
-        return;
-      }
-      showRepositoryOperation(operation.title, operation.message, true);
-      if (!await saveDirtyDocumentsForWorkspace(context.workspaceRoot)) {
-        const message = t("status.syncPausedUnsaved");
-        setRepositoryOperation({ title: operation.title, message, isBusy: false, status: "error" });
-        setStatusMessage((current) => `${message} ${current}`);
-        return;
-      }
-      const params = {
-        workspaceRef: context.workspaceRoot,
-        dirty: false,
-      };
-      const status =
-        action === "pull"
-          ? await pullWorkspace(params)
-          : action === "push"
-            ? await pushWorkspace(params)
-            : await syncWorkspaceNow(params);
-
-      setRepositorySyncStatus(status);
-      setRepositoryAccount(status.account ?? null);
-      setRepositoryBinding(status.binding ?? null);
-      const localConflict = (action === "pull" || action === "sync")
-        ? await reloadWorkspaceAfterDownload(context.workspaceRoot)
-        : false;
-      setRepositoryDialog(status.conflicts.length > 0 || status.remoteChanged ? "status" : null);
-      setRepositoryOperation({
-        title: operation.title,
-        message:
-          localConflict
-            ? t("status.syncReloadPreserved")
-            : status.conflicts.length > 0
-            ? t("status.syncConflicts", { count: status.conflicts.length })
-            : status.remoteChanged ? t("status.syncPendingConfirmation")
-            : t("status.operationCompleted", { operation: operation.title }),
-        isBusy: false,
-        status: localConflict || status.conflicts.length > 0 ? "error" : "success",
-      });
-      setStatusMessage(
-        localConflict
-          ? t("status.syncReloadPreserved")
-          : status.conflicts.length > 0
-          ? t("status.syncConflicts", { count: status.conflicts.length })
-          : status.remoteChanged ? t("status.syncPendingConfirmation")
-          : t("status.operationCompleted", { operation: operation.title }),
-      );
-    } catch (error) {
-      const message = repositoryErrorMessage(error);
-      setRepositoryOperation({
-        title: operation.title,
-        message,
-        isBusy: false,
-        status: "error",
-      });
-      setRepositoryDialog(null);
-      setStatusMessage(message);
-    } finally {
-      repositoryBusyRef.current = false;
-      setIsRepositoryBusy(false);
-    }
-  };
+  const refreshSyncStatus = () => runRepositorySyncAction("sync", undefined, false);
 
   const closeDialog = () => {
+    releasePlan();
+    setReview(null);
     setRepositoryLinkWorkspaceRoot("");
     setRepositoryError("");
     setRepositoryDialog(null);
@@ -426,7 +411,7 @@ export function useRepositoryWorkflow({
 
   return {
     repositoryAccount, repositoryBinding, repositoryCleanupPending, repositoryOperation,
-    isRepositoryBusy, repositoryDialog, repositoryError, repositorySyncStatus, repositories,
+    isRepositoryBusy, repositoryDialog, repositoryError, review, repositories,
     linkWorkspaceRoot: repositoryLinkWorkspaceRoot || workspaceRoot,
     openConnectDialog: () => { setRepositoryError(""); setRepositoryDialog("connect"); },
     closeDialog, connectRepository, disconnectRepositoryAccount, linkCurrentWorkspace,

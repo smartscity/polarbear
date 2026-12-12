@@ -1,9 +1,10 @@
 import CodeMirror from "@uiw/react-codemirror";
+import { useDocumentEditorHistory, type DocumentEditorHistory } from "../documentEditorHistory";
 import { markdown } from "@codemirror/lang-markdown";
 import { search } from "@codemirror/search";
 import { Prec } from "@codemirror/state";
 import { keymap, type EditorView } from "@codemirror/view";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { AppCommand } from "../../../shared/commands/appCommandTypes";
 import { useUserSettings } from "../../../shared/settings/useUserSettings";
 import type { KeybindingOverrides } from "../../../shared/settings/userSettings";
@@ -21,6 +22,7 @@ type DroppedFile = File & {
 };
 
 type MarkdownEditorProps = {
+  history?: DocumentEditorHistory;
   markdownContent: string;
   onImageDrop: (filePaths: string[]) => void;
   onImagePaste: ImagePasteHandler;
@@ -31,6 +33,7 @@ type MarkdownEditorProps = {
 };
 
 export function MarkdownEditor({
+  history,
   markdownContent,
   onImageDrop,
   onImagePaste,
@@ -39,6 +42,7 @@ export function MarkdownEditor({
   onMarkdownChange,
   onClipboardStatus,
 }: MarkdownEditorProps) {
+  const editorHistory = useDocumentEditorHistory(history, markdownContent, onMarkdownChange);
   const userSettings = useUserSettings();
   const clipboardExtension = useMemo(() => createRichMarkdownCopyExtension(onClipboardStatus), [onClipboardStatus]);
   const pasteExtension = useMemo(() => createMermaidPasteExtension(onClipboardStatus), [onClipboardStatus]);
@@ -56,7 +60,7 @@ export function MarkdownEditor({
     onEditorReadyRef.current = onEditorReady;
   }, [onEditorReady]);
 
-  useEffect(() => () => onEditorReadyRef.current(null), []);
+  useLayoutEffect(() => () => onEditorReadyRef.current(null), []);
 
   return (
     <section
@@ -79,9 +83,12 @@ export function MarkdownEditor({
       }}
     >
       <CodeMirror
+        selection={editorHistory.selection}
+        onUpdate={editorHistory.onUpdate}
         value={markdownContent}
         height="100%"
         extensions={[
+          editorHistory.extension,
           platformNavigationKeymap(),
           nativeFullscreenFocus,
           commandKeymap,
@@ -92,7 +99,7 @@ export function MarkdownEditor({
           search({ top: true }),
         ]}
         onCreateEditor={(editorView) => onEditorReady(editorView)}
-        onChange={onMarkdownChange}
+        onChange={editorHistory.onChange}
         basicSetup={{
           lineNumbers: true,
           foldGutter: true,

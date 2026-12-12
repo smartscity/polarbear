@@ -1,11 +1,12 @@
+import type { OpenSyncCopy } from "./ConflictComparison";
 import { ConnectRepositoryDialog, LinkRepositoryWorkspaceDialog, RepositoryOperationDialog, RepositorySyncStatusDialog } from "./RepositoryDialogs";
 import type { useRepositoryWorkflow } from "./useRepositoryWorkflow";
 
-export function RepositoryWorkflowDialogs({ workflow }: { workflow: ReturnType<typeof useRepositoryWorkflow> }) {
+export function RepositoryWorkflowDialogs({ workflow, onCopy }: { workflow: ReturnType<typeof useRepositoryWorkflow>; onCopy: OpenSyncCopy }) {
   const {
     repositoryDialog, repositoryError, isRepositoryBusy, closeDialog, connectRepository,
     repositoryAccount, repositoryBinding, repositories, linkWorkspaceRoot, linkCurrentWorkspace,
-    repositorySyncStatus, runRepositorySyncAction, repositoryOperation,
+    review, runRepositorySyncAction, repositoryOperation,
   } = workflow;
   return <>
       {repositoryDialog === "connect" ? (
@@ -28,11 +29,13 @@ export function RepositoryWorkflowDialogs({ workflow }: { workflow: ReturnType<t
           onLink={(params) => void linkCurrentWorkspace(params)}
         />
       ) : null}
-      {repositoryDialog === "status" && repositorySyncStatus ? (
+      {repositoryDialog === "status" && review ? (
         <RepositorySyncStatusDialog
-          status={repositorySyncStatus}
+          review={review}
+          onCopy={(title, content) => { closeDialog(); onCopy(title, content); }}
           onClose={closeDialog}
-          onSync={() => void runRepositorySyncAction("sync")}
+          onCheck={() => void runRepositorySyncAction(review.mode)}
+          onSync={() => void runRepositorySyncAction(review.mode, review)}
         />
       ) : null}
       {repositoryDialog === "operation" ? (

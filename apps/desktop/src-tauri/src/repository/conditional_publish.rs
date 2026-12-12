@@ -1,12 +1,11 @@
 use super::{
     model::RepositoryBindingDto,
     policy::remote_path_for,
-    provider::{github_client, gitlab_api_base, gitlab_client, gitlab_file_id, gitlab_project_id},
+    provider::{gitlab_api_base, gitlab_file_id, gitlab_project_id},
     response_limits,
     sync_coordinator::PublishedCommit,
     sync_plan::Manifest,
 };
-use crate::repository_identity::repository_token;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -15,16 +14,15 @@ use std::collections::BTreeMap;
 type Changes = BTreeMap<String, Option<Vec<u8>>>;
 
 pub(super) fn publish(
-    app: &tauri::AppHandle,
+    client: &Client,
     binding: &RepositoryBindingDto,
     expected: &str,
     remote: &Manifest,
     changes: &Changes,
 ) -> Result<PublishedCommit, String> {
     if binding.provider == "gitlab" {
-        let client = gitlab_client(&repository_token(app, "gitlab")?)?;
         gitlab_publish(
-            &client,
+            client,
             &format!(
                 "{}/projects/{}",
                 gitlab_api_base(binding.base_url.as_deref()),
@@ -37,9 +35,8 @@ pub(super) fn publish(
         )
         .map(PublishedCommit::ChangedPaths)
     } else {
-        let client = github_client(&repository_token(app, "github")?)?;
         github_publish(
-            &client,
+            client,
             "https://api.github.com/graphql",
             binding,
             expected,

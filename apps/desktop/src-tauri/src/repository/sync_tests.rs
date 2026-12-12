@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::{
+    model::SyncMode,
     policy::content_digest,
     sync_coordinator::{synchronize, PublishedCommit, SyncIo},
     sync_plan::Manifest,
@@ -38,6 +39,9 @@ impl Fixture {
         }
     }
     fn run(&mut self) -> Result<super::sync_coordinator::SyncOutcome, String> {
+        self.run_mode(SyncMode::Sync)
+    }
+    fn run_mode(&mut self, mode: SyncMode) -> Result<super::sync_coordinator::SyncOutcome, String> {
         let local = super::store::scan_sync_files(&self.root, &self.root)?
             .into_iter()
             .map(|(path, file)| Ok((path, super::store::file_digest(&file)?)))
@@ -53,8 +57,7 @@ impl Fixture {
             &local,
             &remote,
             &self.head.clone(),
-            true,
-            false,
+            mode,
         )
     }
 }
@@ -112,7 +115,13 @@ impl SyncIo for Fixture {
         }
         Ok(PublishedCommit::FullSnapshot(self.head.clone()))
     }
-    fn checkpoint(&mut self, baseline: &Manifest, _: &str, complete: bool) -> Result<(), String> {
+    fn checkpoint(
+        &mut self,
+        baseline: &Manifest,
+        _: &str,
+        complete: bool,
+        _: Option<&str>,
+    ) -> Result<(), String> {
         if self.fail_checkpoint {
             return Err("checkpoint unavailable".into());
         }
@@ -258,4 +267,49 @@ fn oversized_atomic_publication_is_rejected_without_advancing_the_baseline() {
     assert!(f.run().is_err());
     assert_eq!(f.publications, 0);
     assert_eq!(f.baseline["note.md"], content_digest(b"B"));
+}
+
+#[test]
+fn pull_never_discards_local_only_or_divergent_files() {
+    let mut f = Fixture::new(b"edited", b"remote");
+    f.baseline.clear();
+    fs::write(f.root.join("only-local.md"), b"local").unwrap();
+    let result = f.run_mode(SyncMode::Pull).unwrap();
+    assert_eq!(result.conflicts, ["note.md"]);
+    assert!(f.checkpoints.is_empty());
+    assert_eq!(fs::read(f.root.join("note.md")).unwrap(), b"edited");
+    assert_eq!(fs::read(f.root.join("only-local.md")).unwrap(), b"local");
+    f.baseline
+        .insert("note.md".into(), content_digest(b"edited"));
+    assert!(f.run_mode(SyncMode::Pull).unwrap().conflicts.is_empty());
+    assert_eq!(fs::read(f.root.join("note.md")).unwrap(), b"remote");
+    assert_eq!(fs::read(f.root.join("only-local.md")).unwrap(), b"local");
+    assert_eq!(f.publications, 0);
+    assert!(!f.baseline.contains_key("only-local.md"));
+}
+
+#[test]
+fn push_preserves_remote_changes_for_a_subsequent_download() {
+    let mut f = Fixture::new(b"B", b"remote");
+    fs::write(f.root.join("only-local.md"), b"local").unwrap();
+    f.remote.insert("remote.md".into(), b"other".to_vec());
+    let result = f.run_mode(SyncMode::Push).unwrap();
+    assert!(result.remote_pending);
+    assert_eq!(f.publications, 1);
+    assert_eq!(fs::read(f.root.join("note.md")).unwrap(), b"B");
+    assert!(!f.root.join("remote.md").exists());
+    assert_eq!(f.baseline["note.md"], content_digest(b"B"));
+    assert_eq!(f.remote["only-local.md"], b"local");
+    assert_eq!(f.checkpoints, [false]);
+}
+
+#[test]
+fn pull_allows_remote_deletion_only_when_the_local_base_is_unchanged() {
+    let mut f = Fixture::new(b"local", b"B");
+    f.remote.clear();
+    assert_eq!(f.run_mode(SyncMode::Pull).unwrap().conflicts, ["note.md"]);
+    assert_eq!(fs::read(f.root.join("note.md")).unwrap(), b"local");
+    fs::write(f.root.join("note.md"), b"B").unwrap();
+    assert!(f.run_mode(SyncMode::Pull).unwrap().conflicts.is_empty());
+    assert!(!f.root.join("note.md").exists());
 }

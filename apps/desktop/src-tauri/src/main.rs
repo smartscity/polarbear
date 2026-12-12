@@ -66,6 +66,8 @@ struct MarkdownDocumentDto {
 struct MarkdownFileRevisionDto {
     exists: bool,
     watch_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -396,9 +398,26 @@ fn load_markdown_file(
 }
 
 #[tauri::command]
-fn get_markdown_file_revision(
+async fn get_markdown_file_revision(
     workspace_root: String,
     relative_path: String,
+    include_revision: Option<bool>,
+) -> Result<MarkdownFileRevisionDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        check_markdown_file_revision(
+            workspace_root,
+            relative_path,
+            include_revision.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn check_markdown_file_revision(
+    workspace_root: String,
+    relative_path: String,
+    include_revision: bool,
 ) -> Result<MarkdownFileRevisionDto, String> {
     let path = workspace_path(&workspace_root, &relative_path)?;
 
@@ -407,13 +426,25 @@ fn get_markdown_file_revision(
     }
 
     match fs::metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => {
+            Err("Only regular Markdown files can be checked.".to_owned())
+        }
         Ok(metadata) => Ok(MarkdownFileRevisionDto {
             exists: true,
             watch_token: Some(file_watch_token(&metadata)),
+            // The activation check uses the same version as save. Polling remains metadata-only.
+            revision: if include_revision {
+                Some(content_revision(
+                    &fs::read(&path).map_err(|error| error.to_string())?,
+                ))
+            } else {
+                None
+            },
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(MarkdownFileRevisionDto {
             exists: false,
             watch_token: None,
+            revision: None,
         }),
         Err(error) => Err(error.to_string()),
     }
@@ -962,6 +993,21 @@ fn resolve_markdown_asset(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum WindowCloseAction {
+    ConfirmQuit,
+    StopCapture,
+    AllowClose,
+}
+
+fn window_close_action(label: &str) -> WindowCloseAction {
+    match label {
+        "live-caption" => WindowCloseAction::StopCapture,
+        "caption-translator" => WindowCloseAction::AllowClose,
+        _ => WindowCloseAction::ConfirmQuit,
+    }
+}
+
 fn main() -> tauri::Result<()> {
     let builder = tauri::Builder::default()
         .manage(app_zoom::AppZoomState::default())
@@ -990,24 +1036,24 @@ fn main() -> tauri::Result<()> {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "caption-translator" {
-                    return;
+                match window_close_action(window.label()) {
+                    WindowCloseAction::ConfirmQuit => {
+                        // Cancel and failed saves leave capture running. ExitRequested
+                        // handles shutdown once the document session accepts quit.
+                        api.prevent_close();
+                        let _ = window.emit("polarbear-window-close-requested", ());
+                    }
+                    WindowCloseAction::StopCapture => {
+                        let app = window.app_handle().clone();
+                        app.state::<live_caption::CaptionService>().halt();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = app
+                                .state::<live_caption::CaptionService>()
+                                .stop_serialized();
+                        });
+                    }
+                    WindowCloseAction::AllowClose => {}
                 }
-                window
-                    .app_handle()
-                    .state::<live_caption::CaptionService>()
-                    .halt();
-                let app = window.app_handle().clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    let _ = app
-                        .state::<live_caption::CaptionService>()
-                        .stop_serialized();
-                });
-                if window.label() == "live-caption" {
-                    return;
-                }
-                api.prevent_close();
-                let _ = window.emit("polarbear-window-close-requested", ());
             }
         })
         .invoke_handler(|invoke| {
@@ -1060,6 +1106,7 @@ fn main() -> tauri::Result<()> {
                 repository::repository_link_workspace,
                 repository::repository_get_workspace_binding,
                 repository::repository_get_sync_status,
+                repository::repository_discard_sync_preview,
                 repository::repository_push_workspace,
                 repository::repository_pull_workspace,
                 repository::repository_sync_now,
@@ -1107,10 +1154,24 @@ mod tests {
     #[cfg(unix)]
     use super::resolve_markdown_asset_path;
     use super::{
-        create_markdown_file, create_workspace_directory, get_markdown_file_revision,
+        check_markdown_file_revision, create_markdown_file, create_workspace_directory,
         list_workspace_files, load_markdown_file, rename_entry, save_markdown_file_content,
     };
     use std::fs;
+
+    #[test]
+    fn main_window_close_waits_for_document_confirmation_before_stopping_capture() {
+        use super::{window_close_action, WindowCloseAction};
+        assert_eq!(window_close_action("main"), WindowCloseAction::ConfirmQuit);
+        assert_eq!(
+            window_close_action("live-caption"),
+            WindowCloseAction::StopCapture
+        );
+        assert_eq!(
+            window_close_action("caption-translator"),
+            WindowCloseAction::AllowClose
+        );
+    }
 
     #[test]
     fn workspace_paths_preserve_logical_roots_and_reject_escape(
@@ -1380,10 +1441,11 @@ mod tests {
     #[test]
     fn markdown_file_watch_reports_a_missing_file_without_using_an_error_string() {
         let root = test_workspace_root("revision-reports-missing-file");
-        let revision = get_markdown_file_revision(root, "missing.md".to_owned())
+        let revision = check_markdown_file_revision(root, "missing.md".to_owned(), true)
             .expect("missing files should be represented in the revision response");
 
         assert!(!revision.exists);
+        assert!(revision.revision.is_none());
         assert_eq!(revision.watch_token, None);
     }
 
@@ -1392,10 +1454,19 @@ mod tests {
         let root = test_workspace_root("revision-reports-existing-file");
         create_markdown_file(root.clone(), "note.md".to_owned()).expect("create markdown file");
 
-        let revision = get_markdown_file_revision(root, "note.md".to_owned())
+        let revision = check_markdown_file_revision(root.clone(), "note.md".to_owned(), false)
             .expect("existing files should be represented in the revision response");
 
         assert!(revision.exists);
         assert!(revision.watch_token.is_some());
+        assert!(revision.revision.is_none());
+        let loaded = load_markdown_file(root.clone(), "note.md".to_owned()).expect("load document");
+        let checked = check_markdown_file_revision(root.clone(), "note.md".to_owned(), true)
+            .expect("check document on activation");
+        assert_eq!(checked.revision, Some(loaded.revision));
+        fs::write(std::path::Path::new(&root).join("note.md"), "changed").expect("external edit");
+        let changed = check_markdown_file_revision(root, "note.md".to_owned(), true)
+            .expect("check changed document");
+        assert_ne!(changed.revision, checked.revision);
     }
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import CodeMirror from "@uiw/react-codemirror";
+import { useDocumentEditorHistory, type DocumentEditorHistory } from "../documentEditorHistory";
 import { markdown as markdownLanguage } from "@codemirror/lang-markdown";
 import { search } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
@@ -27,6 +28,7 @@ type DroppedFile = File & {
 };
 
 type TyporaLiveEditorProps = {
+  history?: DocumentEditorHistory;
   activeFileId: string;
   markdown?: string;
   markdownContent?: string;
@@ -40,6 +42,7 @@ type TyporaLiveEditorProps = {
 };
 
 export function TyporaLiveEditor({
+  history,
   activeFileId,
   markdown,
   markdownContent,
@@ -61,6 +64,7 @@ export function TyporaLiveEditor({
   const liveDebugEnabled = isLiveDebugEnabled();
   const liveDebugPanelEnabled = isLiveDebugPanelEnabled();
   const [debugState, setDebugState] = useState<LiveDebugState>(() => createInitialLiveDebugState());
+  const editorHistory = useDocumentEditorHistory(history, editorMarkdown, emitChange);
   const userSettings = useUserSettings();
 
   useEffect(() => {
@@ -104,6 +108,7 @@ export function TyporaLiveEditor({
   const imagePasteHandler = onImagePaste ? dispatchImagePaste : undefined;
   const editorExtensions = useMemo(
     () => [
+      editorHistory.extension,
       typoraLiveKeymap(userSettings.keybindings),
       tableLayoutExtension(JSON.stringify([workspaceRoot, activeFileId])),
       createRichMarkdownCopyExtension(onClipboardStatus),
@@ -123,12 +128,12 @@ export function TyporaLiveEditor({
       }),
       EditorView.lineWrapping,
     ],
-    [activeFileId, imagePasteHandler, onClipboardStatus, userSettings.keybindings, workspaceRoot],
+    [activeFileId, editorHistory.extension, imagePasteHandler, onClipboardStatus, userSettings.keybindings, workspaceRoot],
   );
 
   useCodeFenceLanguageHover(paneRef);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       editorViewRef.current = null;
       onEditorReadyRef.current?.(null);
@@ -355,6 +360,8 @@ export function TyporaLiveEditor({
         </div>
       ) : null}
       <CodeMirror
+        selection={editorHistory.selection}
+        onUpdate={editorHistory.onUpdate}
         value={editorMarkdown}
         extensions={editorExtensions}
         onCreateEditor={(view) => {
@@ -368,7 +375,7 @@ export function TyporaLiveEditor({
           }
           onEditorReadyRef.current?.(view as MarkdownEditorView);
         }}
-        onChange={(nextMarkdown) => emitChange(nextMarkdown)}
+        onChange={editorHistory.onChange}
         basicSetup={{
           lineNumbers: false,
           foldGutter: false,
