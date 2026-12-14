@@ -14,7 +14,8 @@ async function fixture(page: Page) {
       invoke: async (command: string, args: any = {}) => {
         state.__calls.push({ command, args });
         if (command === "take_pending_open_files") return [];
-        if (command === "plugin:dialog|message") return "Yes";
+        if (command === "plugin:dialog|message") return state.__dialogResponse ?? "Yes";
+        if (command === "save_markdown_file") return { revision: "saved" };
         if (command === "open_markdown_file") {
           const root = args.filePath.slice(0, args.filePath.lastIndexOf("/"));
           return { workspaceRoot: root, relativePath: "Shared.md", markdownContent: args.filePath, revision: "original", tree: tree(root) };
@@ -203,3 +204,55 @@ for (const operation of ["create file", "create folder", "duplicate", "delete"])
     await expect(page.locator("output")).toContainText("completed");
   });
 }
+
+test("a deletion receipt batched with an edit keeps the unsaved document recoverable", async ({ page }) => {
+  await fixture(page);
+  await start(page, "delete");
+  await page.evaluate(() => {
+    const state = window as any;
+    state.__documents.updateActiveDocument("Last edit before deletion completed");
+    state.__finishMutation();
+  });
+  await expect.poll(() => page.evaluate(() => (window as any).__done)).toBe(true);
+  await expect.poll(() => page.evaluate(() => {
+    const session = (window as any).__documents;
+    return { text: session.markdownContent, dirty: session.isDirty, reason: session.externalDocumentChange?.reason };
+  })).toEqual({ text: "Last edit before deletion completed", dirty: true, reason: "deleted" });
+});
+
+test("a close command batched with an edit asks before discarding it", async ({ page }) => {
+  await fixture(page);
+  const prompts = await page.evaluate(async () => {
+    const state = window as any, session = state.__documents;
+    state.__dialogResponse = "Cancel";
+    session.updateActiveDocument("Uncommitted text");
+    await session.closeTab(session.activeFileId);
+    return state.__calls.filter((call: any) => call.command === "plugin:dialog|message").map((call: any) => call.args.message);
+  });
+  expect(prompts).toEqual(["Save changes to Shared.md before closing?"]);
+  await expect.poll(() => page.evaluate(() => (window as any).__documents.markdownContent)).toBe("Uncommitted text");
+});
+
+test("a delete command batched with an edit stops before the native prompt", async ({ page }) => {
+  await fixture(page);
+  const commands = await page.evaluate(() => {
+    const state = window as any, session = state.__documents;
+    session.updateActiveDocument("Uncommitted text");
+    void session.deleteWorkspaceItem("Shared.md");
+    return state.__calls.map((call: any) => call.command);
+  });
+  expect(commands).not.toContain("plugin:dialog|message");
+  await expect(page.locator("output")).toContainText(/save/i);
+});
+
+test("the pre-sync save includes an edit made before React renders", async ({ page }) => {
+  await fixture(page);
+  const result = await page.evaluate(async () => {
+    const state = window as any, session = state.__documents;
+    session.updateActiveDocument("Uncommitted text");
+    const accepted = await session.saveDirtyDocumentsForWorkspace("/one");
+    const save = state.__calls.find((call: any) => call.command === "save_markdown_file");
+    return { accepted, content: save?.args.markdownContent };
+  });
+  expect(result).toEqual({ accepted: true, content: "Uncommitted text" });
+});

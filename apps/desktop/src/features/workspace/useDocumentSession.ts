@@ -57,7 +57,6 @@ export function useDocumentSession({
   onStatus: setStatusMessage, onDocumentOpened, onSessionEmpty, onReload: requestCanvasViewportSync,
 }: DocumentSessionOptions) {
   const { t } = useI18n();
-  const lastSavedFileIdRef = useRef<string | null>(null);
 
   const systemOpenQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -104,7 +103,9 @@ export function useDocumentSession({
 
   const [workspaceRoot, setWorkspaceRoot, workspaceRootRef] = useImmediateSessionState("");
   const [dirtyFileIds, setDirtyFileIds, dirtyFileIdsRef] = useImmediateSessionState<Set<string>>(new Set());
-  const hasDirtyPath = useEventCallback((root: string, path: string) => [...dirtyFileIds].some((id) =>
+  // Event handlers and native receipts can run in the same batch as an edit.
+  // Use the immediate dirty set for decisions and the React snapshot for rendering.
+  const hasDirtyPath = useEventCallback((root: string, path: string) => [...dirtyFileIdsRef.current].some((id) =>
     documentWorkspaceRootForId(id, documentWorkspaceRoots, workspaceRoot) === root
     && (documentRelativePathForId(id, documentRelativePaths) === path
       || documentRelativePathForId(id, documentRelativePaths).startsWith(`${path}/`))));
@@ -589,7 +590,7 @@ export function useDocumentSession({
   }, [openMarkdownPath, setStatusMessage]);
 
   const dirtyDocumentIdsForWorkspace = useEventCallback((targetWorkspaceRoot: string): string[] =>
-    Array.from(dirtyFileIds).filter((fileId) => {
+    Array.from(dirtyFileIdsRef.current).filter((fileId) => {
       if (isUntitledDocument(fileId)) {
         return false;
       }
@@ -893,7 +894,6 @@ export function useDocumentSession({
         return nextDirtyFileIds;
       });
       });
-      lastSavedFileIdRef.current = nextDocumentId;
       setStatusMessage(t(stillDirty ? "status.savedEarlierVersion" : "status.savedPath", { path: relativePath }));
       const isSavedDocument = documentReads.captureIdentity(nextDocumentId);
       try {
@@ -962,7 +962,6 @@ export function useDocumentSession({
       return nextDirtyFileIds;
     });
     });
-    lastSavedFileIdRef.current = fileId;
     const message = t(stillDirty ? "status.savedEarlierVersion" : "status.savedPath", { path: tabRelativePath });
     setStatusMessage(saved.warning ? `${message} ${t("status.savedSyncQueueUnavailable")}` : message);
     return stillDirty ? null : fileId;
@@ -998,11 +997,12 @@ export function useDocumentSession({
       return;
     }
 
-    const tabItem = findWorkspaceItem(workspaceItems, fileId);
-    const tabName = tabItem?.name ?? documentTitles[fileId] ?? t("top.untitled");
+    const tabName = displayNameForDocumentId(
+      fileId, workspaceItems, documentTitles, documentRelativePaths, t("top.untitled"),
+    );
     let fileIdToClose = fileId;
 
-    if (dirtyFileIds.has(fileId)) {
+    if (dirtyFileIdsRef.current.has(fileId)) {
       const before = getCurrentDocument(fileId);
       const choice = await confirmDocumentClose(t("dialog.saveBeforeClosing", { name: tabName }), t("dialog.closeTabTitle"));
       if (choice === "cancel" || !isSameDocument()) return;
@@ -1013,7 +1013,6 @@ export function useDocumentSession({
       }
 
       if (choice === "save") {
-        lastSavedFileIdRef.current = null;
         let savedFileId: string | null;
         try {
           savedFileId = await saveTab(fileId);
@@ -1350,10 +1349,12 @@ export function useDocumentSession({
   };
 
   const applyDeletedEntry = useEventCallback((root: string, path: string) => {
-    const { closed, retained } = planDeletedDocuments({ root, path, currentRoot: workspaceRoot,
-      openIds: openFileIds, dirtyIds: dirtyFileIds, roots: documentWorkspaceRoots, paths: documentRelativePaths });
+    const openIds = openFileIdsRef.current;
+    const activeId = activeFileIdRef.current;
+    const { closed, retained } = planDeletedDocuments({ root, path, currentRoot: workspaceRootRef.current,
+      openIds, dirtyIds: dirtyFileIdsRef.current, roots: documentWorkspaceRoots, paths: documentRelativePaths });
     for (const id of closed) documentReads.close(id);
-    const remaining = openFileIds.filter((id) => !closed.has(id));
+    const remaining = openIds.filter((id) => !closed.has(id));
     setOpenFileIds(remaining);
     setDocuments((values) => omitDocumentIds(values, closed));
     setDocumentRevisions((values) => omitDocumentIds(values, closed));
@@ -1361,17 +1362,17 @@ export function useDocumentSession({
     setDocumentRelativePaths((values) => omitDocumentIds(values, closed));
     setDocumentTitles((values) => omitDocumentIds(values, closed));
     setDirtyFileIds((ids) => new Set([...ids].filter((id) => !closed.has(id))));
-    const recoveryId = retained.includes(activeFileId) ? activeFileId : retained[0];
+    const recoveryId = retained.includes(activeId) ? activeId : retained[0];
     setExternalDocumentChange((current) => recoveryId ? {
       fileId: recoveryId, workspaceRoot: root,
       relativePath: documentRelativePathForId(recoveryId, documentRelativePaths),
       revision: documentRevisions[recoveryId] ?? "", reason: "deleted",
     } : current && closed.has(current.fileId) ? null : current);
     projectEntryMutation(root, (items) => removeWorkspaceEntry(items, path));
-    if (workspaceRoot === root) {
+    if (workspaceRootRef.current === root) {
       setSelectedTreeItemId((selected) => containsWorkspacePath(path, selected) ? "" : selected);
     }
-    if (closed.has(activeFileId)) {
+    if (closed.has(activeId)) {
       const next = remaining.at(-1);
       setActiveFileId(next ?? "");
       if (next) void activateTab(next);

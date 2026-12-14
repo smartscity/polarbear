@@ -1,7 +1,7 @@
 import type { AppCommand } from "../../shared/commands/appCommandTypes";
 import { readUserSettings, updateUserSettings } from "../../shared/settings/userSettings";
 import { captionRequest, type CaptionSource } from "./captionAdapter";
-import { formatTranscript } from "./transcript";
+import { EmptyTranscriptError, formatTranscript } from "./transcript";
 
 export async function changeCaptionSource(source: CaptionSource) {
   const status = await captionRequest<"status">({ action: "status" });
@@ -32,19 +32,14 @@ export async function executeCaptionCommand(command: AppCommand, sessionId?: str
   }
   if (command === "caption.pauseResume") return captionRequest({ action: status.state === "paused" ? "resume" : "pause" });
   if (command === "caption.stop") return captionRequest({ action: "stop" });
-  if (command === "caption.export") {
+  if (command === "caption.export" || command === "caption.copy") {
     const id = sessionId ?? status.sessionId;
     if (!id) return;
-    const rows = await captionRequest<"snapshot">({ action: "snapshot", id, export: true });
-    const result = formatTranscript(rows, readUserSettings().caption, format);
-    return captionRequest({ action: "export", text: result.text, format });
-  }
-  if (command === "caption.copy") {
-    const id = sessionId ?? status.sessionId;
-    if (!id) return;
-    const rows = await captionRequest<"snapshot">({ action: "snapshot", id });
-    const result = formatTranscript(rows, readUserSettings().caption);
-    if (!result.text) throw new Error("caption.empty");
+    const exporting = command === "caption.export";
+    const rows = await captionRequest<"snapshot">({ action: "snapshot", id, ...(exporting ? { export: true } : {}) });
+    const result = formatTranscript(rows, readUserSettings().caption, exporting ? format : "txt");
+    if (!result.text) throw new EmptyTranscriptError(result.pending ? "caption.noTranslation" : "caption.empty");
+    if (exporting) return captionRequest({ action: "export", text: result.text, format });
     await navigator.clipboard.writeText(result.text);
     return result.pending;
   }

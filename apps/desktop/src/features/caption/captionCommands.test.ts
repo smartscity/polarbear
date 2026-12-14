@@ -78,6 +78,19 @@ it("reports microphone startup failure without restarting the previous capture",
   expect(updateUserSettings).toHaveBeenCalled();
 });
 
+it.each(["txt", "md", "srt"] as const)("rejects empty Chinese-only %s exports before opening a file dialog", async (format) => {
+  vi.mocked(readUserSettings).mockReturnValue({
+    ...DEFAULT_USER_SETTINGS, caption: { ...DEFAULT_USER_SETTINGS.caption, language: "chinese" },
+  });
+  vi.mocked(captionRequest).mockResolvedValueOnce(status).mockResolvedValueOnce([
+    { id: 1, sessionId: "archive", startMs: 0, endMs: 1000, english: "Still pending.", chinese: null, translationStatus: "pending" },
+  ]);
+  await expect(executeCaptionCommand("caption.export", "archive", format)).rejects.toThrow("caption.noTranslation");
+  expect(vi.mocked(captionRequest).mock.calls.map(([request]) => request)).toEqual([
+    { action: "status" }, { action: "snapshot", id: "archive", export: true },
+  ]);
+});
+
 it("waits for settings acknowledgment and does not start capture after a persistence failure", async () => {
   vi.mocked(updateUserSettings).mockRejectedValueOnce(new Error("Storage full"));
   await expect(changeCaptionSource("microphone")).rejects.toThrow("Storage full");

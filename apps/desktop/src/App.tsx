@@ -4,6 +4,7 @@ import { AppUpdateControl } from "./features/update/AppUpdateControl";
 import { UpdateSession } from "./features/update/updateSession";
 import { tauriUpdatePort } from "./features/update/tauriUpdateAdapter";
 import { useRepositoryWorkflow } from "./features/repository/useRepositoryWorkflow";
+import { EmptyTranscriptError } from "./features/caption/transcript";
 import { DraftRecoveryDialog } from "./features/workspace/components/DraftRecoveryDialog";
 import { RepositoryWorkflowDialogs } from "./features/repository/RepositoryWorkflowDialogs";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -483,7 +484,7 @@ export function App() {
       }
       if (command.startsWith("caption.")) {
         void import("./features/caption/captionCommands").then(({ executeCaptionCommand }) => executeCaptionCommand(command))
-          .catch(() => setStatusMessage(t("caption.operationFailed")));
+          .catch((error: unknown) => setStatusMessage(t(error instanceof EmptyTranscriptError ? error.key : "caption.operationFailed")));
         return;
       }
       if (command === "app.settings") { setIsSettingsDialogOpen(true); return; }

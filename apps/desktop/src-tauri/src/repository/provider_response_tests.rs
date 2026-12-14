@@ -156,7 +156,7 @@ fn truncated_bodies_and_invalid_json_remain_failures() {
 #[test]
 fn enumeration_rejects_repeated_pages_and_limits_retained_entries() {
     use super::response_limits::{next_page, EnumerationBudget};
-    for invalid in ["1", "0", "-1", "bad"] {
+    for invalid in ["1", "0", "-1", "bad", "3"] {
         assert!(next_page(1, invalid).is_err());
     }
     assert_eq!(next_page(1, "2").unwrap(), Some(2));
@@ -358,6 +358,115 @@ fn github_download_rejects_redirects_without_forwarding_credentials() {
         false,
     );
     assert!(result.unwrap_err().contains("302"));
+}
+
+fn gitlab_fixture(
+    responses: Vec<(&'static str, &'static str, String)>,
+) -> (
+    super::model::RepositoryBindingDto,
+    thread::JoinHandle<Vec<String>>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let binding = serde_json::from_value(serde_json::json!({
+        "workspaceRef":"/fixture", "provider":"gitlab", "owner":"owner", "repo":"repo",
+        "branch":"frozen", "remotePath":"", "manifest":{},
+        "baseUrl":format!("http://{}", listener.local_addr().unwrap())
+    }))
+    .unwrap();
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, headers, body) in responses {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut bytes = [0; 4096];
+            let length = socket.read(&mut bytes).unwrap();
+            requests.push(
+                String::from_utf8_lossy(&bytes[..length])
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+            );
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ).unwrap();
+        }
+        requests
+    });
+    (binding, server)
+}
+
+#[test]
+fn raw_reads_distinguish_empty_files_from_incomplete_replies_on_both_providers() {
+    let client = super::provider::gitlab_client("fixture-only").unwrap();
+    for (status, headers, body) in [
+        ("200 OK", "", ""),
+        ("204 No Content", "", ""),
+        ("206 Partial Content", "", "part"),
+        ("200 OK", "Content-Range: bytes 0-3/12\r\n", "part"),
+    ] {
+        let (binding, server) = gitlab_fixture(vec![(status, headers, body.into())]);
+        let gitlab = gitlab_download_file(&client, &binding, "note.md");
+        server.join().unwrap();
+        let (github, _) =
+            github_download_fixture("note.md", status, headers, body.as_bytes(), false);
+        for result in [gitlab, github] {
+            if status == "200 OK" && headers.is_empty() {
+                assert!(result.unwrap().is_empty());
+            } else {
+                assert!(result.is_err(), "Accepted {status} {headers}");
+            }
+        }
+    }
+}
+
+#[test]
+fn gitlab_incomplete_trees_never_become_a_deletion_plan() {
+    let client = super::provider::gitlab_client("fixture-only").unwrap();
+    for (status, headers) in [
+        ("206 Partial Content", ""),
+        ("200 OK", "X-Next-Page: 3\r\n"),
+        ("200 OK", "X-Page: 2\r\n"),
+        ("200 OK", "X-Next-Page: \r\nX-Total-Pages: 2\r\n"),
+    ] {
+        let (binding, server) = gitlab_fixture(vec![(status, headers, "[]".into())]);
+        let result =
+            super::provider::gitlab_remote_file_paths(&client, &binding, &Default::default());
+        server.join().unwrap();
+        assert!(result.is_err(), "Accepted {status} {headers}");
+    }
+}
+
+#[test]
+fn gitlab_checks_the_page_after_a_full_tree_without_a_cursor_and_lists_later_projects() {
+    let client = super::provider::gitlab_client("fixture-only").unwrap();
+    let folders: Vec<_> = (0..100)
+        .map(|i| serde_json::json!({"type":"tree","path":format!("dir-{i}")}))
+        .collect();
+    let (binding, server) = gitlab_fixture(vec![
+        ("200 OK", "", serde_json::to_string(&folders).unwrap()),
+        ("200 OK", "", r#"[{"type":"blob","path":"keep.md"}]"#.into()),
+        (
+            "200 OK",
+            "X-Next-Page: 2\r\n",
+            r#"[{"path":"a","path_with_namespace":"group/a"}]"#.into(),
+        ),
+        (
+            "200 OK",
+            "X-Next-Page: \r\n",
+            r#"[{"path":"b","path_with_namespace":"group/b"}]"#.into(),
+        ),
+    ]);
+    let paths =
+        super::provider::gitlab_remote_file_paths(&client, &binding, &Default::default()).unwrap();
+    assert_eq!(paths, ["keep.md"]);
+    let repos = super::provider::gitlab_repositories(&client, binding.base_url.as_deref()).unwrap();
+    assert_eq!(repos.len(), 2);
+    assert_eq!(repos[1].full_name, "group/b");
+    let requests = server.join().unwrap();
+    assert!(requests[1].contains("ref=frozen") && requests[1].contains("&page=2"));
+    assert!(requests[3].contains("membership=true") && requests[3].contains("&page=2"));
 }
 
 #[test]

@@ -173,6 +173,20 @@ fn update_preparation_preserves_active_and_paused_sessions_until_explicit_stop()
 }
 
 #[test]
+fn export_requires_a_nonempty_transcript_before_choosing_a_destination() {
+    for format in ["txt", "md", "srt"] {
+        for text in ["", " \t\n"] {
+            assert_eq!(
+                validate_export(text, format).unwrap_err().code,
+                "caption.empty"
+            );
+        }
+        assert!(validate_export("Hello", format).is_ok());
+    }
+    assert!(validate_export("Hello", "unknown").is_err());
+}
+
+#[test]
 fn translation_prioritizes_the_live_session_and_falls_back_to_history_without_stealing_leases() {
     let service = service();
     let id = service.live_snapshot().unwrap().status.session_id.unwrap();

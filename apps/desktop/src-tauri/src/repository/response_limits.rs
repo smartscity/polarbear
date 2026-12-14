@@ -1,4 +1,8 @@
-use reqwest::blocking::Response;
+use reqwest::{
+    blocking::{RequestBuilder, Response},
+    header::{HeaderMap, CONTENT_RANGE},
+    StatusCode,
+};
 use serde::de::DeserializeOwned;
 use std::io::Read;
 
@@ -10,6 +14,19 @@ pub(super) const ERROR_BYTES: usize = 64 * 1024;
 const ENUMERATION_BYTES: usize = 64 * 1024 * 1024;
 const ENUMERATION_ENTRIES: usize = 10_000;
 const ENUMERATION_PAGES: usize = 100;
+pub(super) const PAGE_SIZE: usize = 100;
+
+/// Snapshot reads never request ranges. An empty file is a complete 200 response.
+pub(super) fn complete_get(request: RequestBuilder) -> Result<Response, String> {
+    let response = request.send().map_err(|error| error.to_string())?;
+    if response.status() != StatusCode::OK || response.headers().contains_key(CONTENT_RANGE) {
+        return Err(format!(
+            "Provider did not return a complete response ({}). Sync stopped.",
+            response.status()
+        ));
+    }
+    Ok(response)
+}
 
 pub(super) fn bytes(response: Response, limit: usize) -> Result<Vec<u8>, String> {
     if response.status().is_redirection() {
@@ -83,8 +100,56 @@ pub(super) fn next_page(current: usize, next: &str) -> Result<Option<usize>, Str
     let page = next
         .parse::<usize>()
         .map_err(|_| "Invalid provider pagination.".to_owned())?;
-    if page <= current {
-        return Err("Provider pagination did not advance; no partial tree was accepted.".into());
+    if Some(page) != current.checked_add(1) {
+        return Err("Provider pagination is not consecutive. No partial tree was accepted.".into());
     }
     Ok(Some(page))
+}
+
+/// A missing tree page would turn unchanged local files into proposed deletions.
+pub(super) fn gitlab_next_page(
+    current: usize,
+    headers: &HeaderMap,
+    count: usize,
+) -> Result<Option<usize>, String> {
+    const INVALID: &str = "Inconsistent GitLab pagination. No partial result was accepted.";
+    let header = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values
+            .next()
+            .map(|v| v.to_str().map_err(|_| INVALID))
+            .transpose()?;
+        if values.next().is_some() {
+            return Err(INVALID);
+        }
+        Ok(value)
+    };
+    let number = |name: &str| {
+        header(name)?
+            .map(|s| s.parse::<usize>().map_err(|_| INVALID))
+            .transpose()
+    };
+    if number("x-page")?.is_some_and(|page| page != current) {
+        return Err(INVALID.into());
+    }
+    let total = number("x-total-pages")?;
+    if total.is_some_and(|pages| pages < current && !(pages == 0 && current == 1 && count == 0)) {
+        return Err(INVALID.into());
+    }
+    let next = match header("x-next-page")? {
+        Some(value) => next_page(current, value)?,
+        None => {
+            let page_size = number("x-per-page")?.unwrap_or(PAGE_SIZE);
+            if page_size == 0 {
+                return Err(INVALID.into());
+            }
+            total
+                .map_or(count >= page_size, |pages| current < pages)
+                .then_some(current + 1)
+        }
+    };
+    if total.is_some_and(|pages| (current < pages) != next.is_some()) {
+        return Err(INVALID.into());
+    }
+    Ok(next)
 }

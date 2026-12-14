@@ -3,6 +3,12 @@ import type { CaptionSegment } from "./captionAdapter";
 export type CaptionLanguage = "bilingual" | "english" | "chinese";
 export type TranscriptOptions = { language: CaptionLanguage; timestamps: boolean };
 
+export class EmptyTranscriptError extends Error {
+  constructor(readonly key: "caption.empty" | "caption.noTranslation") {
+    super(key);
+  }
+}
+
 export function captionTimestamp(milliseconds: number, srt = false): string {
   const value = Math.max(0, Math.floor(milliseconds));
   const hours = Math.floor(value / 3_600_000).toString().padStart(2, "0");

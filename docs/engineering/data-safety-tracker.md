@@ -28,6 +28,19 @@ P2 covers remaining reliability, performance and tooling defects.
 | CAP-03 | P2 | Cancelling a main-window close could already have interrupted audio. | [Window lifecycle](../../apps/desktop/src-tauri/src/main.rs) requests a document decision first. Only accepted exit or closing the caption window stops capture. The translator window does neither. | Fixed locally |
 | ARCH-01 | P2 | The import graph missed six reader-core references because the root and subpath were mapped incorrectly. | [Dependency audit](../../apps/desktop/scripts/architecture-graph.mjs) resolves workspace exports through TypeScript and reports unresolved internal targets. Checks cover runtime cycles, type-only imports and missing exports. | Fixed locally |
 
+## Desktop follow-up on 2026-12-15
+
+Reviewed the desktop paths on `7c18eff` after v0.10.22. The regressions below
+use simulated native commands, loopback providers or isolated SQLite data.
+
+| ID | Impact | Change and regression coverage |
+| --- | --- | --- |
+| EDIT-04 | P1. An edit batched with a close, delete, deletion receipt or sync could be missing from the decision. | [Document session tests](../../apps/desktop/tests/browser/workspace-entry-lifecycle.spec.ts) check the actual prompt, retained text and saved bytes. Event handlers use the immediate session state. |
+| SYNC-06 | P1. Check Again inherited the save behavior of an explicit sync. | [Review tests](../../apps/desktop/tests/browser/sync-preview.spec.ts) require two inspections with zero writes. Sync Now then saves once and waits for approval. |
+| SYNC-07 | P1. An incomplete response or skipped GitLab tree page could present a partial file or propose a deletion. Projects could disappear after the first page. | [Provider tests](../../apps/desktop/src-tauri/src/repository/provider_response_tests.rs) cover empty files, partial replies, page gaps and later projects. The adapters share a complete-response check and a bounded GitLab paginator. |
+| CAP-06 | P1. Switching meetings could show one transcript and export another. An empty Chinese-only export could overwrite a chosen file. | [Panel tests](../../apps/desktop/tests/browser/caption.spec.ts) bind displayed text and available actions to the same session and page across polling failures. [Command tests](../../apps/desktop/src/features/caption/captionCommands.test.ts) cover empty TXT, Markdown and SRT output. Native validation runs before file selection. |
+| CAP-07 | P2. A worker stopping on its third attempt could leave a translation unavailable for manual retry until restart. | [Store tests](../../apps/desktop/src-tauri/src/live_caption/store.rs) require expired work to be retryable, preserve active leases and reject late completions. |
+
 ## Desktop update and caption follow-up
 
 Reviewed 2026-12-13 against the v0.10.21 release commit `aa635dc`. Both

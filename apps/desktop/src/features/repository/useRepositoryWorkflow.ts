@@ -15,6 +15,10 @@ import {
 } from "./repositoryApi";
 import { canApply, sameDestination, type SyncReview } from "./syncReview";
 
+type SyncIntent =
+  | { kind: "inspect" | "saveAndReview"; mode: SyncMode }
+  | { kind: "approve"; review: SyncReview };
+
 type RepositoryWorkflowOptions = {
   workspaceRoot: string;
   onStatus: Dispatch<SetStateAction<string>>;
@@ -265,7 +269,7 @@ export function useRepositoryWorkflow({
       setRepositoryLinkWorkspaceRoot("");
       setRepositoryDialog(null);
       setStatusMessage(t("status.cloudReady", { repository: binding.owner + "/" + binding.repo }));
-      await runRepositorySyncAction("sync", undefined, false);
+      await refreshSyncStatus();
     } catch (error) {
       if (!statusScope.active) return;
       const message = repositoryErrorMessage(error);
@@ -303,11 +307,13 @@ export function useRepositoryWorkflow({
     return { account, binding, workspaceRoot };
   };
 
-  // Commands only request a preview. Only the displayed, still-current review can authorize IO.
-  const runRepositorySyncAction = async (mode: SyncMode, approved?: SyncReview, saveFirst = true) => {
+  // Inspection never saves documents. Only the displayed review can authorize a transfer.
+  const runSync = async (intent: SyncIntent) => {
     if (!statusScope.active || repositoryBusyRef.current) return;
+    const mode = intent.kind === "approve" ? intent.review.mode : intent.mode;
+    const approved = intent.kind === "approve" ? intent.review : undefined;
     if (approved && (review !== approved || !canApply(approved.status) ||
-      approved.mode !== mode || approved.status.binding?.workspaceRef !== workspaceRoot)) return;
+      approved.status.binding?.workspaceRef !== workspaceRoot)) return;
 
     if (approved) pendingPlan.current = null;
     else releasePlan();
@@ -340,7 +346,7 @@ export function useRepositoryWorkflow({
       };
 
       if (!approved) {
-        if (saveFirst && !await saveDirtyDocumentsForWorkspace(workspaceRoot)) {
+        if (intent.kind === "saveAndReview" && !await saveDirtyDocumentsForWorkspace(workspaceRoot)) {
           if (current()) setStatusMessage((previous) => t("status.syncPausedUnsaved") + " " + previous);
           return;
         }
@@ -399,7 +405,9 @@ export function useRepositoryWorkflow({
     }
   };
 
-  const refreshSyncStatus = () => runRepositorySyncAction("sync", undefined, false);
+  const refreshSyncStatus = (mode: SyncMode = "sync") => runSync({ kind: "inspect", mode });
+  const runRepositorySyncAction = (mode: SyncMode) => runSync({ kind: "saveAndReview", mode });
+  const approveSync = (review: SyncReview) => runSync({ kind: "approve", review });
 
   const closeDialog = () => {
     releasePlan();
@@ -415,6 +423,6 @@ export function useRepositoryWorkflow({
     linkWorkspaceRoot: repositoryLinkWorkspaceRoot || workspaceRoot,
     openConnectDialog: () => { setRepositoryError(""); setRepositoryDialog("connect"); },
     closeDialog, connectRepository, disconnectRepositoryAccount, linkCurrentWorkspace,
-    openLinkWorkspaceDialog, refreshSyncStatus, runRepositorySyncAction,
+    openLinkWorkspaceDialog, refreshSyncStatus, runRepositorySyncAction, approveSync,
   };
 }

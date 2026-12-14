@@ -110,16 +110,14 @@ pub(super) fn gitlab_publish(
         let remote_path = remote_path_for(binding, path);
         let mut action = json!({"action": if bytes.is_none() {"delete"} else if remote.contains_key(path) {"update"} else {"create"}, "file_path": remote_path});
         if remote.contains_key(path) {
-            let response = client
-                .get(format!(
-                    "{project_endpoint}/repository/files/{}",
-                    gitlab_file_id(&remote_path)
-                ))
-                .query(&[("ref", expected)])
-                .send()
-                .map_err(|error| error.to_string())?
-                .error_for_status()
-                .map_err(|error| error.to_string())?;
+            let response = response_limits::complete_get(
+                client
+                    .get(format!(
+                        "{project_endpoint}/repository/files/{}",
+                        gitlab_file_id(&remote_path)
+                    ))
+                    .query(&[("ref", expected)]),
+            )?;
             let metadata: Value =
                 response_limits::json(response, response_limits::CONTENT_JSON_BYTES)?;
             let last = metadata

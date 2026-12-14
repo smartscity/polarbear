@@ -9,9 +9,13 @@ import { changeCaptionSource, executeCaptionCommand } from "./captionCommands";
 import { CaptionSourceSelect } from "./CaptionSourceSelect";
 import { LiveTranscript } from "./LiveTranscript";
 import { reconcileSegments } from "./liveProjection";
-import { captionTimestamp } from "./transcript";
+import { captionTimestamp, EmptyTranscriptError } from "./transcript";
 import { applyThemeTokens } from "../theme/themeTokens";
 import "./caption.css";
+
+// Live tails have no cursor. Even for the same session they are not history page zero.
+type TranscriptPage = { sessionId: string | null; after?: number; rows: CaptionSegment[] };
+const NO_SEGMENTS: CaptionSegment[] = [];
 
 export function CaptionPanel() {
   const { t } = useI18n();
@@ -20,7 +24,7 @@ export function CaptionPanel() {
   const [history, setHistory] = useState(new URLSearchParams(location.search).get("history") === "true");
   const [sessions, setSessions] = useState<CaptionSession[]>([]);
   const [selected, setSelected] = useState<string>();
-  const [segments, setSegments] = useState<CaptionSegment[]>([]);
+  const [page, setPage] = useState<TranscriptPage>();
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
   const [after, setAfter] = useState(0);
@@ -33,10 +37,13 @@ export function CaptionPanel() {
   const scroll = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const viewRevision = useRef<number | undefined>(undefined);
-  const selectedId = selected ?? status?.sessionId;
+  const selectedId = history ? selected : status?.sessionId;
+  const segments = page && selectedId && page.sessionId === selectedId && page.after === (history ? after : undefined)
+    ? page.rows : NO_SEGMENTS;
   const suspended = status?.state === "paused" && status.error === "systemSuspended";
   const active = status && ["capturing", "starting", "paused"].includes(status.state);
-  const fail = (reason: unknown) => setError(reason instanceof TauriCommandError ? reason.code : "caption.operationFailed");
+  const fail = (reason: unknown) => setError(reason instanceof EmptyTranscriptError ? reason.key
+    : reason instanceof TauriCommandError ? reason.code : "caption.operationFailed");
   const perform = (action: () => Promise<unknown>, success?: () => void) => {
     setBusy(true); setError(""); setNotice("");
     void action().then(success).catch(fail).finally(() => setBusy(false));
@@ -57,7 +64,13 @@ export function CaptionPanel() {
             setHistory(current.historyRequested); setSelected(undefined); setAfter(0);
           }
           setPollError("");
-          setStatus(current); setSegments(previous => reconcileSegments(previous, rows)); if (history) setSessions(list);
+          setStatus(current);
+          setPage(previous => ({
+            sessionId: selected ?? current.sessionId,
+            after: selected ? after : undefined,
+            rows: reconcileSegments(previous?.rows ?? NO_SEGMENTS, rows),
+          }));
+          if (history) setSessions(list);
         }
       } catch (reason) { if (!disposed) setPollError(reason instanceof TauriCommandError ? reason.code : "caption.operationFailed"); }
       if (!disposed) timer = setTimeout(() => { void poll(); }, 750);
@@ -189,7 +202,7 @@ export function CaptionPanel() {
       <div className="caption-transcript" ref={scroll}>
         <div ref={content} className="caption-transcript-content">
           {!segments.length && <div className="caption-empty">
-            <p>{t(active ? "caption.listening" : "caption.empty")}</p>
+            <p>{t(!history && active ? "caption.listening" : "caption.empty")}</p>
             {!history && <p className="caption-source-hint">{t(`caption.sourceHint.${source}`)}</p>}
           </div>}
           {selected ? segments.map((segment) => <article key={segment.id}>

@@ -6,7 +6,7 @@ export function RepositoryWorkflowDialogs({ workflow, onCopy }: { workflow: Retu
   const {
     repositoryDialog, repositoryError, isRepositoryBusy, closeDialog, connectRepository,
     repositoryAccount, repositoryBinding, repositories, linkWorkspaceRoot, linkCurrentWorkspace,
-    review, runRepositorySyncAction, repositoryOperation,
+    review, refreshSyncStatus, approveSync, repositoryOperation,
   } = workflow;
   return <>
       {repositoryDialog === "connect" ? (
@@ -34,8 +34,8 @@ export function RepositoryWorkflowDialogs({ workflow, onCopy }: { workflow: Retu
           review={review}
           onCopy={(title, content) => { closeDialog(); onCopy(title, content); }}
           onClose={closeDialog}
-          onCheck={() => void runRepositorySyncAction(review.mode)}
-          onSync={() => void runRepositorySyncAction(review.mode, review)}
+          onCheck={() => void refreshSyncStatus(review.mode)}
+          onSync={() => void approveSync(review)}
         />
       ) : null}
       {repositoryDialog === "operation" ? (

@@ -1,7 +1,7 @@
 use super::{
     model::{RepositoryBindingDto, RepositoryInfoDto},
     policy::{github_content_url, relative_sync_path, remote_path_for},
-    response_limits::{self, EnumerationBudget},
+    response_limits::{self, complete_get, EnumerationBudget, PAGE_SIZE},
     scope::SyncScope,
 };
 use crate::repository_identity::{repository_token, RepositoryAccountDto};
@@ -123,12 +123,7 @@ pub(super) fn github_get<T: for<'de> Deserialize<'de>>(
     client: &Client,
     url: &str,
 ) -> Result<T, String> {
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
+    let response = complete_get(client.get(url))?;
     response_limits::json(response, response_limits::JSON_BYTES)
 }
 
@@ -283,13 +278,9 @@ pub(super) fn github_repositories(client: &Client) -> Result<Vec<RepositoryInfoD
     let mut budget = EnumerationBudget::default();
 
     loop {
-        let response = client
-            .get(format!(
-                "https://api.github.com/user/repos?per_page=100&sort=updated&page={page}"
-            ))
-            .send()
-            .and_then(|response| response.error_for_status())
-            .map_err(|error| error.to_string())?;
+        let response = complete_get(client.get(format!(
+            "https://api.github.com/user/repos?per_page={PAGE_SIZE}&sort=updated&page={page}"
+        )))?;
         let repos: Vec<GithubRepoResponse> = budget.read_page(response)?;
         let repo_count = repos.len();
         budget.admit_entries(repo_count)?;
@@ -302,7 +293,7 @@ pub(super) fn github_repositories(client: &Client) -> Result<Vec<RepositoryInfoD
             private: repo.private,
         }));
 
-        if repo_count < 100 {
+        if repo_count < PAGE_SIZE {
             break;
         }
         page += 1;
@@ -311,18 +302,46 @@ pub(super) fn github_repositories(client: &Client) -> Result<Vec<RepositoryInfoD
     Ok(repositories)
 }
 
+fn gitlab_pages<T: serde::de::DeserializeOwned>(
+    client: &Client,
+    endpoint: &str,
+    query: &[(&str, &str)],
+) -> Result<Vec<T>, String> {
+    let mut page = 1;
+    let mut budget = EnumerationBudget::default();
+    let mut results = Vec::new();
+    loop {
+        let response = complete_get(
+            client
+                .get(endpoint)
+                .query(query)
+                .query(&[("per_page", PAGE_SIZE), ("page", page)]),
+        )?;
+        let headers = response.headers().clone();
+        let items: Vec<T> = budget.read_page(response)?;
+        budget.admit_entries(items.len())?;
+        let next = response_limits::gitlab_next_page(page, &headers, items.len())?;
+        results.extend(items);
+        let Some(next) = next else {
+            return Ok(results);
+        };
+        page = next;
+    }
+}
+
 pub(super) fn gitlab_repositories(
     client: &Client,
     base_url: Option<&str>,
 ) -> Result<Vec<RepositoryInfoDto>, String> {
-    let projects = gitlab_get::<Vec<GitlabProjectResponse>>(
+    let projects = gitlab_pages::<GitlabProjectResponse>(
         client,
-        &format!(
-            "{}/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at",
-            gitlab_api_base(base_url)
-        ),
+        &format!("{}/projects", gitlab_api_base(base_url)),
+        &[
+            ("membership", "true"),
+            ("simple", "true"),
+            ("order_by", "last_activity_at"),
+        ],
     )?;
-    EnumerationBudget::default().admit_entries(projects.len())?;
 
     Ok(projects
         .into_iter()
@@ -362,18 +381,12 @@ pub(super) fn github_download_content(
     url: &str,
     commit: &str,
 ) -> Result<Vec<u8>, String> {
-    let response = client
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
-        .query(&[("ref", commit)])
-        .send()
-        .map_err(|error| error.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "GitHub download rejected ({}); no content was accepted.",
-            response.status()
-        ));
-    }
+    let response = complete_get(
+        client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
+            .query(&[("ref", commit)]),
+    )?;
     response_limits::bytes(response, response_limits::FILE_BYTES)
 }
 
@@ -417,56 +430,22 @@ pub(super) fn gitlab_remote_file_paths(
     binding: &RepositoryBindingDto,
     scope: &SyncScope,
 ) -> Result<Vec<String>, String> {
-    let mut page = 1;
-    let mut paths = Vec::new();
-    let mut budget = EnumerationBudget::default();
-
-    loop {
-        let page_string = page.to_string();
-        let url = format!(
-            "{}/projects/{}/repository/tree",
-            gitlab_api_base(binding.base_url.as_deref()),
-            gitlab_project_id(binding)
-        );
-        let response = client
-            .get(&url)
-            .query(&[
-                ("ref", binding.branch.as_str()),
-                ("recursive", "true"),
-                ("per_page", "100"),
-                ("page", page_string.as_str()),
-            ])
-            .send()
-            .map_err(|error| error.to_string())?
-            .error_for_status()
-            .map_err(|error| error.to_string())?;
-        let next_page = response
-            .headers()
-            .get("x-next-page")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-            .unwrap_or_default();
-        let items: Vec<GitlabTreeItemResponse> = budget.read_page(response)?;
-        budget.admit_entries(items.len())?;
-
-        for item in items {
-            if item.item_type != "blob" {
-                continue;
-            }
-            if let Some(relative_path) = relative_sync_path(binding, &item.path) {
-                if scope.includes(&relative_path) {
-                    paths.push(relative_path);
-                }
-            }
-        }
-
-        let Some(next) = response_limits::next_page(page, &next_page)? else {
-            break;
-        };
-        page = next;
-    }
-
-    Ok(paths)
+    let url = format!(
+        "{}/projects/{}/repository/tree",
+        gitlab_api_base(binding.base_url.as_deref()),
+        gitlab_project_id(binding)
+    );
+    let items = gitlab_pages::<GitlabTreeItemResponse>(
+        client,
+        &url,
+        &[("ref", binding.branch.as_str()), ("recursive", "true")],
+    )?;
+    Ok(items
+        .into_iter()
+        .filter(|item| item.item_type == "blob")
+        .filter_map(|item| relative_sync_path(binding, &item.path))
+        .filter(|path| scope.includes(path))
+        .collect())
 }
 
 pub(super) fn gitlab_download_file(
@@ -480,13 +459,7 @@ pub(super) fn gitlab_download_file(
         gitlab_project_id(binding),
         gitlab_file_id(&remote_path_for(binding, relative_path))
     );
-    let response = client
-        .get(&url)
-        .query(&[("ref", binding.branch.as_str())])
-        .send()
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
+    let response = complete_get(client.get(&url).query(&[("ref", binding.branch.as_str())]))?;
     response_limits::bytes(response, response_limits::FILE_BYTES)
 }
 

@@ -103,6 +103,44 @@ test("conflicts prevent writes and allow a new read-only comparison", async ({ p
   expect(await page.evaluate(() => (window as any).syncRequests)).toEqual([]);
 });
 
+test("checking status again leaves unsaved edits in memory until an explicit sync", async ({ page }) => {
+  await prepare(page);
+  await page.evaluate(async () => {
+    const path = "/src/shared/settings/userSettings.ts";
+    await (await import(path)).updateUserSettings({ keybindings: { "repository.viewSyncStatus": "Mod+Alt+Shift+S" } });
+    const w = window as any, api = w.__TAURI_INTERNALS__, invoke = api.invoke;
+    w.writes = 0;
+    api.invoke = async (command: string, args: any) => {
+      if (command === "save_markdown_file") { w.writes++; return { revision: "saved" }; }
+      const result = await invoke(command, args);
+      if (command === "repository_get_sync_status" && args.request.dirty) {
+        result.planId = null;
+        result.conflicts = ["Save current document before syncing."];
+      }
+      return result;
+    };
+  });
+  const editor = page.locator(".editor-workspace .cm-content").first();
+  await editor.click();
+  await page.keyboard.type("draft still being edited");
+  await expect(page.locator(".window-tab-dirty")).toHaveCount(1);
+  await page.keyboard.press("ControlOrMeta+Alt+Shift+S");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Sync paused");
+  await dialog.getByRole("button", { name: "Check again" }).click();
+  const dirtyFlags = () => page.evaluate(() => (window as any).previews.map((r: any) => r.dirty));
+  await expect.poll(async () => (await dirtyFlags()).length).toBe(2);
+  expect(await page.evaluate(() => (window as any).writes)).toBe(0);
+  expect(await dirtyFlags()).toEqual([true, true]);
+  await expect(page.locator(".window-tab-dirty")).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await syncNow(page).click();
+  await expect(confirmSync(page)).toBeVisible();
+  expect(await dirtyFlags()).toEqual([true, true, false]);
+  expect(await page.evaluate(() => (window as any).writes)).toBe(1);
+  expect(await page.evaluate(() => (window as any).syncRequests)).toEqual([]);
+});
+
 test("returning to the original path does not revive its earlier operation", async ({ page }) => {
   await prepare(page);
   await syncNow(page).click();

@@ -547,6 +547,16 @@ pub async fn caption_request(
         .map_err(|_| CaptionError::new("engineFailed"))?
 }
 
+fn validate_export(text: &str, format: &str) -> CaptionResult<()> {
+    if !matches!(format, "txt" | "md" | "srt") || text.len() > 64 * 1024 * 1024 {
+        return Err(CaptionError::new("invalidRequest"));
+    }
+    if text.trim().is_empty() {
+        return Err(CaptionError::new("empty"));
+    }
+    Ok(())
+}
+
 fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
     let service = app.state::<CaptionService>();
     service.initialize(app)?;
@@ -716,9 +726,7 @@ fn handle(app: &tauri::AppHandle, request: Request) -> CaptionResult<Value> {
         }
         Request::Export { text, format } => {
             use tauri_plugin_dialog::DialogExt;
-            if !["txt", "md", "srt"].contains(&format.as_str()) || text.len() > 64 * 1024 * 1024 {
-                return Err(CaptionError::new("invalidRequest"));
-            }
+            validate_export(&text, &format)?;
             if let Some(file) = app
                 .dialog()
                 .file()

@@ -245,6 +245,10 @@ Save As transfers the same tab identity. A late view callback cannot change a
 different tab. Activation checks a content revision, while normal polling checks
 metadata. Dirty tabs retain their text when the observed disk revision changes.
 
+React renders a snapshot of the document session. Close, delete, deletion
+receipts and pre-sync saves read the immediate session state. A keystroke in
+the same event batch must participate in the decision before the next render.
+
 `useDraftRecovery` journals dirty buffers and unsaved image bytes in IndexedDB.
 The editor session and the journal have separate identities. Restoring a copy
 creates an untitled tab and requires Save As. See [draft retention and failure
@@ -267,7 +271,11 @@ supply no rules.
 1. Linking checks access to the GitHub or GitLab branch, saves the binding and
    opens a preview. Until the first sync, the common baseline is empty. Different
    files at the same path on first link therefore produce a conflict.
-2. The Rust adapter reads credentials through `secret_store`. Preparing a
+2. `useRepositoryWorkflow` distinguishes inspection, save and review, and
+   approval. View Sync Status and Check Again never save a draft. Explicit
+   sync commands save dirty workspace documents before preparing a review.
+   Only approval takes the displayed review and its direction as input.
+   The Rust adapter reads credentials through `secret_store`. Preparing a
    preview reads remote files at a fixed commit to compare content digests.
    Applying remote changes locally or publishing a commit requires confirmation.
 3. Preview and execution share `sync_plan::directed_plan`. Upload applies local
@@ -317,8 +325,10 @@ content-bearing JSON at 96 MiB (base64 plus framing); error bodies at 64 KiB.
 The reader checks both advertised length and actual streamed bytes, including
 chunked/lengthless responses, reading at most limit + 1 bytes. GitHub decoded
 content also has the 64 MiB cap. Enumeration admits at most 10,000 entries,
-100 pages and 64 MiB of cumulative response bytes; non-advancing pagination and
-truncated trees fail closed, never return an apparently complete partial tree.
+100 pages and 64 MiB of cumulative response bytes. Snapshot GETs require HTTP
+200 without Content-Range. A zero-byte file is valid under that contract.
+GitLab projects and trees share consecutive page checks. Contradictory page
+headers or a truncated tree stop the operation before a plan is issued.
 These are application safety limits, not provider promises or total-transfer
 bandwidth limits. Files are read sequentially, not retained as one download batch.
 An oversized commit acknowledgment remains an unknown publication outcome. A

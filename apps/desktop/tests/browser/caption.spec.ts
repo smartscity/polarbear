@@ -5,6 +5,7 @@ declare global {
     __setCaptionPartial: (text: string) => void;
     __appendCaption: (text: string) => void;
     __translateCaption: (text: string) => void;
+    __failCaptionPoll: (value: boolean) => void;
     __deliverCaptionResize?: () => void;
   }
 }
@@ -43,7 +44,7 @@ async function initialize(page: Page, history = false) {
       },
     });
     Object.assign(window, { __finalizeCaption: () => { rows.push({ id: 3, sessionId: "fixture", startMs: 44000, endMs: 46000, english: partial, chinese: null, translationStatus: "pending" }); partial = "We need to review"; }, __emptyCaption: () => { rows.length = 0; partial = ""; }, __openCaptionHistory: () => { historyRequested = true; viewRevision += 1; }, __captionCalls: calls, __TAURI_INTERNALS__: {
-      invoke: async (command: string, args: { request: { action: string; source?: string; recordAudio?: boolean } }) => {
+      invoke: async (command: string, args: { request: { action: string; id?: string; source?: string; recordAudio?: boolean } }) => {
         if (command !== "caption_request") throw new Error("Unexpected IPC");
         const request = args.request;
         calls.push(request);
@@ -53,8 +54,13 @@ async function initialize(page: Page, history = false) {
             if (failPoll) throw new Error("Fixture polling failure");
             return { status: { sessionId: "fixture", state, source, partial, elapsedMs: 5000, audioLevel: 0, error: suspension, viewRevision, historyRequested, recordAudio }, segments: structuredClone(rows.slice(-200)) };
           }
-          case "tail": case "segments": case "snapshot": return structuredClone(rows);
-          case "list": return [{ id: "fixture", title: "Fixture meeting", place: "Room A", startedAt: 1700000000000, endedAt: null, source: "system", status: state, interruptionReason: suspension, count: 2 }];
+          case "tail": case "segments": case "snapshot": return request.id === "archive"
+            ? [{ ...rows[0], sessionId: "archive", english: "Archived discussion.", chinese: null }]
+            : structuredClone(rows);
+          case "list": return [
+            { id: "fixture", title: "Fixture meeting", place: "Room A", startedAt: 1700000000000, endedAt: null, source: "system", status: state, interruptionReason: suspension, count: 2 },
+            { id: "archive", title: "Archived meeting", place: "Room B", startedAt: 1690000000000, endedAt: 1690000010000, source: "system", status: "stopped", count: 1 },
+          ];
           case "pause": state = "paused"; return;
           case "resume": state = "capturing"; suspension = null; return;
           case "stop": state = "stopped"; return;
@@ -136,6 +142,40 @@ test("opens history without starting audio and exports through the native bounda
   await page.getByRole("button", { name: "Export transcript", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __captionCalls: { action: string }[] }).__captionCalls.some((call) => call.action === "export"))).toBe(true);
   expect(await page.evaluate(() => (window as unknown as { __captionCalls: { action: string }[] }).__captionCalls.some((call) => call.action === "start"))).toBe(false);
+});
+
+test("keeps transcript actions bound to the visible meeting across failed history and live polls", async ({ page }) => {
+  await initialize(page);
+  const history = page.getByRole("button", { name: "Caption history", exact: true });
+  const copy = page.getByRole("button", { name: "Copy transcript", exact: true });
+  const options = page.getByRole("button", { name: "Caption options" });
+  const download = page.getByRole("button", { name: "Export transcript", exact: true });
+  const body = page.locator(".caption-transcript");
+  await history.click();
+  await expect(page.getByRole("button", { name: /Archived meeting/ })).toBeVisible();
+  await expect(copy).toBeDisabled();
+  await page.evaluate(() => window.__failCaptionPoll(true));
+  await page.getByRole("button", { name: /Archived meeting/ }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(body).not.toContainText("The deadline is Friday.");
+  await expect(copy).toBeDisabled();
+  await options.click();
+  await expect(download).toBeDisabled();
+  await page.evaluate(() => window.__failCaptionPoll(false));
+  await expect(body).toContainText("Archived discussion.");
+  await expect(copy).toBeEnabled();
+  await download.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __captionCalls: unknown[] }).__captionCalls))
+    .toContainEqual({ action: "export", format: "txt", text: "Archived discussion." });
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.__failCaptionPoll(true));
+  await history.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(body).not.toContainText("Archived discussion.");
+  await expect(copy).toBeDisabled();
+  await page.evaluate(() => window.__failCaptionPoll(false));
+  await expect(body).toContainText("The deadline is Friday.");
+  await expect(copy).toBeEnabled();
 });
 
 test("keeps controls visible at narrow width and supports dark captions", async ({ page }) => {
@@ -273,12 +313,12 @@ test("recovers its bounded projection after simulated observer suspension and po
   await page.clock.install();
   await initialize(page);
   await page.evaluate(() => {
-    const fixture = window as unknown as { __longCaptionHistory: () => void; __failCaptionPoll: (value: boolean) => void };
-    fixture.__longCaptionHistory(); fixture.__failCaptionPoll(true);
+    (window as unknown as { __longCaptionHistory: () => void }).__longCaptionHistory();
+    window.__failCaptionPoll(true);
   });
   await page.clock.runFor(1000);
   await expect(page.getByRole("alert")).toBeVisible();
-  await page.evaluate(() => (window as unknown as { __failCaptionPoll: (value: boolean) => void }).__failCaptionPoll(false));
+  await page.evaluate(() => window.__failCaptionPoll(false));
   // Skipped browser timers, not a two-hour native microphone or WebView qualification.
   await page.clock.fastForward(2 * 60 * 60 * 1000);
   await expect(page.locator(".caption-live-english > span")).toHaveCount(200);

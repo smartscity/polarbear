@@ -341,7 +341,14 @@ impl CaptionStore {
     }
 
     pub fn retry(&self, session: &str) -> CaptionResult<()> {
-        self.0.execute("UPDATE segments SET attempts=0, translation_status='pending' WHERE session_id=? AND chinese IS NULL AND lease IS NULL", [session]).map_err(storage)?;
+        // A worker can exit during its final attempt. Respect the same expiry boundary as claim.
+        self.0
+            .execute(
+                "UPDATE segments SET attempts=0, translation_status='pending', lease=NULL, lease_until=NULL
+                 WHERE session_id=? AND chinese IS NULL AND (lease_until IS NULL OR lease_until<?)",
+                params![session, now()],
+            )
+            .map_err(storage)?;
         Ok(())
     }
 
@@ -414,6 +421,37 @@ mod tests {
             Some("translation")
         );
     }
+    #[test]
+    fn retry_reclaims_an_expired_final_attempt_without_revoking_live_work() {
+        let db = database();
+        let id = db.create("system").unwrap();
+        db.append(&id, 1, 0, 100, "Abandoned").unwrap();
+        for _ in 0..2 {
+            let failed = db.claim(None).unwrap().unwrap();
+            db.complete(failed.id, &failed.lease, None).unwrap();
+        }
+        let expired = db.claim(None).unwrap().unwrap();
+        db.append(&id, 2, 100, 200, "Active").unwrap();
+        let active = db.claim(None).unwrap().unwrap();
+        db.0.execute("UPDATE segments SET lease_until=0 WHERE id=?", [expired.id])
+            .unwrap();
+        assert!(db.claim(None).unwrap().is_none());
+        db.retry(&id).unwrap();
+        let replacement = db.claim(None).unwrap().unwrap();
+        assert_eq!(replacement.id, expired.id);
+        assert_ne!(replacement.lease, expired.lease);
+        assert!(db.claim(None).unwrap().is_none());
+        db.complete(expired.id, &expired.lease, Some("Stale"))
+            .unwrap();
+        db.complete(replacement.id, &replacement.lease, Some("Retried"))
+            .unwrap();
+        db.complete(active.id, &active.lease, Some("Original"))
+            .unwrap();
+        let rows = db.segments(&id, 0, 2).unwrap();
+        assert_eq!(rows[0].chinese.as_deref(), Some("Retried"));
+        assert_eq!(rows[1].chinese.as_deref(), Some("Original"));
+    }
+
     #[test]
     fn recovery_keeps_text_and_never_restarts_capture() {
         let db = database();
