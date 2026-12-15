@@ -245,26 +245,6 @@ export function isAppZoomPointerLikeEvent(event: Event): event is AppZoomPointer
   );
 }
 
-export function shouldLetEditorHandleWheel(event: WheelEvent): boolean {
-  if (isAppZoomWheelEvent(event)) {
-    return false;
-  }
-
-  const target = event.target;
-  if (!(target instanceof Element)) {
-    return false;
-  }
-
-  const scroller =
-    target.closest(".cm-scroller") ??
-    target.closest(".typora-live-editor-pane, .editor-pane")?.querySelector(".cm-scroller");
-  if (!(scroller instanceof HTMLElement)) {
-    return false;
-  }
-
-  return Math.abs(event.deltaY) >= Math.abs(event.deltaX);
-}
-
 export type NativePinchEventLike = CustomEvent<{
   delta?: number;
   magnification?: number;
@@ -287,13 +267,6 @@ export type AppCanvasTransform = {
   y: number;
 };
 
-export type AppCanvasPlacement = {
-  canvasHeight: number;
-  canvasWidth: number;
-  offsetLeft: number;
-  offsetTop: number;
-};
-
 export type ZoomAnchor = {
   pointerX: number;
   pointerY: number;
@@ -304,25 +277,6 @@ export type ZoomAnchor = {
 export type InnerScrollLock = {
   left: number;
   top: number;
-};
-
-export type AppZoomCursorPlacementDebug = {
-  adjustedClientX: number;
-  adjustedClientY: number;
-  afterDispatchScrollLeft: number;
-  afterDispatchScrollTop: number;
-  beforeScrollLeft: number;
-  beforeScrollTop: number;
-  cursorPos: number;
-  eventType: string;
-  rawClientX: number;
-  rawClientY: number;
-  transformScale: number;
-  transformX: number;
-  transformY: number;
-  viewportLeft: number | null;
-  viewportTop: number | null;
-  when: number;
 };
 
 export function readAppCanvasSize(): AppCanvasSize {
