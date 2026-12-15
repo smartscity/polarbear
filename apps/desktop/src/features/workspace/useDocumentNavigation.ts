@@ -1,5 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { APP_EVENTS } from "../../shared/events/appEvents";
 import { useEventCallback } from "../../shared/hooks/useEventCallback";
 import { useI18n } from "../../shared/i18n/I18nProvider";
@@ -27,7 +27,7 @@ export function useDocumentNavigation(
   const { status: setStatusMessage, navigation, blocked } = operations;
   const { workspaceRoot, workspaceItems, selectTreeItem } = tree.view;
   const { documents, activeFileId, activeDocumentRoot, activeRelativePath } = buffers.view;
-  const [untitledCounter, setUntitledCounter] = useState(1);
+  const untitledCounter = useRef(1);
   const systemOpenQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const activeDocumentLoaded = documents[activeFileId] !== undefined;
@@ -52,9 +52,8 @@ export function useDocumentNavigation(
   const createUntitledDocument = () => {
     if (operations.isClosing()) return;
     navigation.invalidate();
-    const number = untitledCounter + 1;
+    const number = ++untitledCounter.current;
     const title = t("top.untitled") + " " + number;
-    setUntitledCounter(number);
     buffers.openDraft("untitled:" + number, title, "");
     setStatusMessage(t("status.createdPath", { path: title }));
   };
@@ -106,7 +105,7 @@ export function useDocumentNavigation(
     const root = buffers.rootOf(fileId);
     const path = buffers.pathOf(fileId);
     try {
-      if (root && root !== workspaceRoot) {
+      if (root && !tree.isCurrent(root)) {
         const items = tree.hasCachedTree(root) ? undefined : await listWorkspaceFiles(root);
         if (!isCurrent()) return false;
         tree.activate(root, items);
@@ -115,7 +114,7 @@ export function useDocumentNavigation(
       selectTreeItem(isUntitledDocument(fileId) ? "" : path);
       tree.revealFolder(parentFolderIdOf(path));
 
-      if (!root || documents[fileId] !== undefined || isUntitledDocument(fileId)) return true;
+      if (!root || buffers.getContent(fileId) !== undefined || isUntitledDocument(fileId)) return true;
       const document = await loadMarkdownFile({ workspaceRoot: root, relativePath: path });
       if (!isCurrent() || !buffers.currentOpen().includes(fileId)) return false;
       if (buffers.getContent(fileId) !== undefined) return true;

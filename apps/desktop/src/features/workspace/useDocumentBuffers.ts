@@ -28,8 +28,8 @@ export function useDocumentBuffers(workspaceRoot: string, workspaceItems: Worksp
   const [activeFileId, setActiveFileId, activeFileIdRef] = useImmediateSessionState(initialId);
   const [dirtyFileIds, setDirtyFileIds, dirtyFileIdsRef] = useImmediateSessionState<Set<string>>(new Set());
   const [documentRevisions, setDocumentRevisions] = useState<Record<string, string>>({});
-  const [documentWorkspaceRoots, setDocumentWorkspaceRoots] = useState<Record<string, string>>({});
-  const [documentRelativePaths, setDocumentRelativePaths] = useState<Record<string, string>>({});
+  const [documentWorkspaceRoots, setDocumentWorkspaceRoots, rootsRef] = useImmediateSessionState<Record<string, string>>({});
+  const [documentRelativePaths, setDocumentRelativePaths, pathsRef] = useImmediateSessionState<Record<string, string>>({});
   const [documentTitles, setDocumentTitles] = useState<Record<string, string>>(
     () => ({ [initialId]: t("top.untitled") }),
   );
@@ -62,18 +62,20 @@ export function useDocumentBuffers(workspaceRoot: string, workspaceItems: Worksp
   }, [documentReads, documents, documentRevisions, documentWorkspaceRoots, documentRelativePaths, openFileIds, workspaceRoot]);
   useLayoutEffect(() => () => documentReads.clear(), [documentReads]);
 
-  const rootOf = (id: string) => documentWorkspaceRootForId(id, documentWorkspaceRoots, workspaceRoot);
-  const pathOf = (id: string) => documentRelativePathForId(id, documentRelativePaths);
+  const renderedRoot = (id: string) => documentWorkspaceRootForId(id, documentWorkspaceRoots, workspaceRoot);
+  const renderedPath = (id: string) => documentRelativePathForId(id, documentRelativePaths);
   const nameOf = (id: string) => displayNameForDocumentId(id, workspaceItems, documentTitles, documentRelativePaths, t("top.untitled"));
   const getContent = useCallback((id: string) => documentsRef.current[id], [documentsRef]);
 
-  // Native receipts and edits can share a React batch. Only rendering reads the projected dirty flags.
+  // Commands must see an open receipt's ID, location and content together, even before the next render.
+  const rootOf = (id: string) => documentWorkspaceRootForId(id, rootsRef.current, workspaceRoot);
+  const pathOf = (id: string) => documentRelativePathForId(id, pathsRef.current);
   const dirtyDocumentIdsForWorkspace = useEventCallback((root: string) =>
     [...dirtyFileIdsRef.current].filter(id => !isUntitledDocument(id) && rootOf(id) === root));
   const hasDirtyPath = useEventCallback((root: string, path: string) =>
     [...dirtyFileIdsRef.current].some(id => rootOf(id) === root && containsWorkspacePath(path, pathOf(id))));
   const isDirty = dirtyFileIds.has(activeFileId);
-  const dirtyWorkspacePaths = new Set([...dirtyFileIds].filter(id => rootOf(id) === workspaceRoot).map(pathOf));
+  const dirtyWorkspacePaths = new Set([...dirtyFileIds].filter(id => renderedRoot(id) === workspaceRoot).map(renderedPath));
   const openTabs = openFileIds
     .filter(id => documents[id] !== undefined || findWorkspaceItem(workspaceItems, id))
     .map(id => ({ id, isDirty: dirtyFileIds.has(id), name: nameOf(id) }));
@@ -107,9 +109,9 @@ export function useDocumentBuffers(workspaceRoot: string, workspaceItems: Worksp
   };
 
   const findOpen = (root: string, path: string) =>
-    findOpenDocumentIdForWorkspaceFile(openFileIds, documentWorkspaceRoots, documentRelativePaths, root, path);
+    findOpenDocumentIdForWorkspaceFile(openFileIdsRef.current, rootsRef.current, pathsRef.current, root, path);
   const allocateId = (root: string, path: string) => makeWorkspaceDocumentId({
-    currentDocumentIds: new Set([...openFileIdsRef.current, ...Object.keys(documents)]),
+    currentDocumentIds: new Set([...openFileIdsRef.current, ...Object.keys(documentsRef.current)]),
     currentWorkspaceRoot: workspaceRoot, workspaceRoot: root, relativePath: path,
   });
 
@@ -201,14 +203,14 @@ export function useDocumentBuffers(workspaceRoot: string, workspaceItems: Worksp
   };
 
   const remap = (root: string, from: string, to: string) =>
-    setDocumentRelativePaths(paths => remapWorkspaceDocumentPaths(paths, documentWorkspaceRoots, root, from, to));
+    setDocumentRelativePaths(paths => remapWorkspaceDocumentPaths(paths, rootsRef.current, root, from, to));
 
   return {
     view: {
       documents, documentRevisions, documentWorkspaceRoots, documentRelativePaths, activeFileId, openFileIds,
       dirtyFileIds, dirtyWorkspacePaths, activeEditor, openTabs, isDirty, updateActiveDocument, dirtyDocumentIdsForWorkspace,
-      markdownContent: documents[activeFileId] ?? "", activeRelativePath: pathOf(activeFileId),
-      activeDocumentRoot: rootOf(activeFileId), activeFileName: nameOf(activeFileId),
+      markdownContent: documents[activeFileId] ?? "", activeRelativePath: renderedPath(activeFileId),
+      activeDocumentRoot: renderedRoot(activeFileId), activeFileName: nameOf(activeFileId),
     },
     documentTitles, reads: documentReads, rootOf, pathOf, nameOf, getContent, hasDirtyPath,
     currentActive: () => activeFileIdRef.current, currentOpen: () => openFileIdsRef.current,

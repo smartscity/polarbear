@@ -46,6 +46,7 @@ use simulated native commands, loopback providers or isolated SQLite data.
 | ID | Impact | Change and regression coverage |
 | --- | --- | --- |
 | EDIT-05 | P1. A late image copy for A could insert Markdown into B, or replace a newer selection in A. | [Image insertion](../../apps/desktop/src/app/useEditorImages.ts) checks the tab, editor, root, path, text and selection. [Browser tests](../../apps/desktop/tests/browser/editor-document-lifetime.spec.ts) inspect the saved content of same-named tabs and verify ordered multi-image drops. |
+| EDIT-06 | P2. Two opens before a render could create duplicate tabs. Consecutive new drafts could share an ID. | [Workspace tests](../../apps/desktop/tests/browser/workspace-entry-lifecycle.spec.ts) verify a single read for a repeated tree selection, one tab per system path across workspaces and distinct new drafts. Commands read the latest tab IDs, roots, paths and buffers together. |
 | ZOOM-01 | P2. The fallback for a zoomed Shift-click could extend a backward selection from its lower offset instead of its anchor. | [Gesture tests](../../apps/desktop/src/features/zoom/zoomGestures.test.ts) distinguish the two offsets, verify frame cancellation, scroll restoration and listener disposal. Ordinary content-editable targets keep their native CodeMirror path. |
 
 ## Desktop update and caption follow-up
