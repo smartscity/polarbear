@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { EditorView } from "@codemirror/view";
 import { APP_EVENTS } from "../../shared/events/appEvents";
 import { APP_ZOOM_CONFIG as config } from "./appZoomConfig";
@@ -78,7 +78,12 @@ describe("zoom surface and scheduling", () => {
     vi.advanceTimersByTime(config.settleDelayMs);
     expect(frames.size).toBe(0);
     expect(canvas.transform).toEqual({ scale: 1.5, x: -50, y: -100 });
-    expect(canvas.renderStyle({ width: 800, height: 600 }).transform).toBe("translate3d(-50px, -100px, 0) scale(1.5)");
+    const style = canvas.renderStyle({ width: 800, height: 600 });
+    expectTypeOf(style).toEqualTypeOf<{
+      left: string; top: string; width: string; height: string;
+      transform: "none" | `translate3d(${number}px, ${number}px, 0) scale(${number})`;
+    }>();
+    expect(style.transform).toBe("translate3d(-50px, -100px, 0) scale(1.5)");
     expect(gestures.animating).toBe(false);
     expect(gestures.interacting).toBe(true);
     vi.runAllTimers();

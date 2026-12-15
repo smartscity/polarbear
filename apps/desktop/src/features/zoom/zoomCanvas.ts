@@ -21,7 +21,7 @@ function constrain(value: number, viewport: number, scaled: number) {
 }
 
 function cssTransform({ x, y, scale }: AppCanvasTransform) {
-  return `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+  return `translate3d(${x}px, ${y}px, 0) scale(${scale})` as const;
 }
 
 /** Owns the transform between React renders. Document overflow never enlarges the canvas. */
@@ -38,7 +38,7 @@ export class ZoomCanvas {
   get scale() { return this.zoom; }
   get enlarged() { return this.zoom > NORMAL_APP_ZOOM + EPSILON; }
 
-  renderStyle(size: AppCanvasSize): CSSProperties {
+  renderStyle(size: AppCanvasSize) {
     const { x, y, scale } = this.current;
     const transformed = Math.abs(scale - NORMAL_APP_ZOOM) > EPSILON || Math.abs(x) > EPSILON || Math.abs(y) > EPSILON;
     return {
@@ -47,7 +47,7 @@ export class ZoomCanvas {
       width: APP_CANVAS_ZOOM_ENABLED ? `${size.width}px` : "100%",
       height: APP_CANVAS_ZOOM_ENABLED ? `${size.height}px` : "100%",
       transform: APP_CANVAS_ZOOM_ENABLED && transformed ? cssTransform({ x, y, scale: this.zoom }) : "none",
-    };
+    } satisfies CSSProperties;
   }
 
   resize(size: AppCanvasSize) {
