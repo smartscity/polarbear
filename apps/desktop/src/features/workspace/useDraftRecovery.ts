@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { useEventCallback } from "../../shared/hooks/useEventCallback";
 import { useI18n } from "../../shared/i18n/I18nProvider";
 import { registerDraftImage } from "../editor/draftImages";
-import { isUntitledDocument } from "../editor/documentModel";
+import { isUntitledDocument } from "./documentIdentity";
 import { DraftJournal, type Draft, type DraftInput } from "./draftJournal";
 import { fileNameOf } from "./workspacePaths";
 

@@ -1,4 +1,4 @@
-import { documentRelativePathForId, documentWorkspaceRootForId } from "../editor/documentModel";
+import { documentRelativePathForId, documentWorkspaceRootForId } from "./documentIdentity";
 import { addWorkspaceItemToFolder, findWorkspaceItem, type WorkspaceItem } from "./workspaceModel";
 
 export function containsWorkspacePath(parent: string, path: string): boolean {

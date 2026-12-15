@@ -32,7 +32,8 @@ import { getCommandState, type CommandRuntimeContext } from "./commands/commandS
 import { codeFenceTemplate } from "./features/editor/markdown/markdownTemplates";
 import { executeMarkdownFormatCommand, executeStandardEditorCommand, selectEntirePreviewDocument } from "./features/editor/editorCommandAdapter";
 import { isMarkdownFormatCommand, type MarkdownFormatCommand } from "./shared/commands/markdownFormatCommands";
-import { documentRelativePathForId, documentWorkspaceRootForId, extractDocumentStructure, findOpenDocumentIdForWorkspaceFile, isUntitledDocument } from "./features/editor/documentModel";
+import { extractDocumentStructure } from "./features/editor/documentModel";
+import { documentRelativePathForId, documentWorkspaceRootForId, findOpenDocumentIdForWorkspaceFile, isUntitledDocument } from "./features/workspace/documentIdentity";
 import type { AppCommand, AppCommandPayload, ExecuteAppCommand } from "./shared/commands/appCommandTypes";
 import type { ViewMode } from "./features/editor/viewMode";
 import { applyThemeTokens, readStoredTheme, storeTheme, type ThemeName } from "./features/theme/themeTokens";
