@@ -283,15 +283,31 @@ test("menu formatting and save follow each same-named tab's own selection", asyn
   ]);
 });
 
-test("Copy Markdown Source follows the editor selection, the whole preview, then the restored selection", async ({ page }) => {
-  const editor = await openPair(page, true);
+async function recordSourceCopies(page: Page) {
   await page.evaluate(() => {
     const copies: string[] = [];
-    (window as any).__copies = copies;
+    Object.assign(window, { __copies: copies });
     Object.defineProperty(navigator, "clipboard", { value: {
       writeText: async (value: string) => { copies.push(value); },
     } });
   });
+  return () => page.evaluate(() => (window as Window & typeof globalThis & { __copies: string[] }).__copies);
+}
+
+test("copy immediately after a format command reads the selection from the same editor state", async ({ page }) => {
+  const editor = await openPair(page, true);
+  const copies = await recordSourceCopies(page);
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+ArrowRight");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await menuItem(page, "Bold", "Copy Markdown Source");
+  await expect(editor).toHaveText("Alph**a**");
+  expect(await copies()).toEqual(["a"]);
+});
+
+test("Copy Markdown Source follows the editor selection, the whole preview, then the restored selection", async ({ page }) => {
+  const editor = await openPair(page, true);
+  const copies = await recordSourceCopies(page);
   await editor.click();
   await page.keyboard.press("ControlOrMeta+ArrowRight");
   await page.keyboard.press("Shift+ArrowLeft");
@@ -305,7 +321,7 @@ test("Copy Markdown Source follows the editor selection, the whole preview, then
   await menuItem(page, "Split Mode");
   await expect(editor).toHaveText("Alph**a**");
   await menuItem(page, "Copy Markdown Source");
-  expect(await page.evaluate(() => (window as any).__copies)).toEqual(["a", "Alph**a**", "a"]);
+  expect(await copies()).toEqual(["a", "Alph**a**", "a"]);
   await menuItem(page, "Undo");
   await expect(editor).toHaveText("Alpha");
   await expect(page.locator(".window-tab.active .window-tab-dirty")).toHaveCount(0);

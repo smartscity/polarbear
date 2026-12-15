@@ -1,21 +1,28 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function menuItem(page: Page, label: string | RegExp) {
-  const query = typeof label === "string" ? { text: label } : { pattern: label.source };
-  const find = (query: { text?: string; pattern?: string; activate?: boolean }) => {
-    const visit = (items: any[]): any => {
+/** Dispatch a sequence in one browser task to exercise commands before React commits. */
+export async function menuItem(page: Page, label: string | RegExp, ...following: (string | RegExp)[]) {
+  const queries = [label, ...following].map(value => typeof value === "string" ? { text: value } : { pattern: value.source });
+  type Query = { text?: string; pattern?: string };
+  type Item = { id: string; text?: string; enabled?: boolean; handler?: { onmessage(id: string): void }; items?: Item[] };
+  const find = ({ queries, activate }: { queries: Query[]; activate?: boolean }) => {
+    const visit = (items: Item[], query: Query): Item | undefined => {
       for (const item of items) {
         if ((query.text ? item.text === query.text : new RegExp(query.pattern!).test(item.text ?? "")) && item.handler) return item;
-        const found = item.items && visit(item.items);
+        const found = item.items && visit(item.items, query);
         if (found) return found;
       }
     };
-    const item = visit((window as any).__nativeMenu?.items ?? []);
-    if (query.activate && item?.enabled !== false) item?.handler.onmessage(item.id);
-    return Boolean(item && item.enabled !== false);
+    const menu = (window as Window & { __nativeMenu?: Item }).__nativeMenu;
+    for (const query of queries) {
+      const item = visit(menu?.items ?? [], query);
+      if (!item?.handler || item.enabled === false) return false;
+      if (activate) item.handler.onmessage(item.id);
+    }
+    return true;
   };
-  await expect.poll(() => page.evaluate(find, query)).toBe(true);
-  await page.evaluate(find, { ...query, activate: true });
+  await expect.poll(() => page.evaluate(find, { queries })).toBe(true);
+  expect(await page.evaluate(find, { queries, activate: true })).toBe(true);
 }
 
 export async function recentMenuEntries(page: Page): Promise<{ id: string; text: string; enabled: boolean }[]> {

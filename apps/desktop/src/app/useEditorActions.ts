@@ -49,9 +49,11 @@ export function useEditorActions({ session, editor, viewMode, inWorkspace, onSta
   const images = useEditorImages({ document: session, editor, inWorkspace, insert, onStatus });
 
   const copyMarkdown = () => {
-    const range = editor.current?.state.selection.main;
-    const source = viewMode !== "preview" && range && !range.empty
-      ? markdownContent.slice(range.from, range.to) : markdownContent;
+    // A format command can update CodeMirror before React projects the new text.
+    const state = viewMode === "preview" ? undefined : editor.current?.state;
+    const range = state?.selection.main;
+    const source = state && range && !range.empty
+      ? state.sliceDoc(range.from, range.to) : state?.sliceDoc() ?? markdownContent;
     void navigator.clipboard.writeText(source).then(
       () => onStatus(t("clipboard.markdownCopied")),
       () => onStatus(t("clipboard.sourceCopyFailed")),
