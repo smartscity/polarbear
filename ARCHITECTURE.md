@@ -236,7 +236,36 @@ Polarbear does not currently expose a runtime plugin API. Mermaid, PlantUML, rep
 
 Mermaid rendering should remain in the WebView layer rather than platform-native drawing code so it can be reused by a future iOS target.
 
+## Desktop composition
+
+`App` connects the window, document session, zoom, repository and editor.
+The [command dispatcher](apps/desktop/src/commands/dispatchAppCommand.ts)
+checks draft recovery and current command availability for every entry point.
+The [bindings](apps/desktop/src/app/useAppCommands.ts) give native menus and
+shortcuts one stable callback. File commands resolve their own targets.
+Formatting, search and insertion use the editor actions for the active tab.
+
+The [workspace surface](apps/desktop/src/app/layout/WorkspaceSurface.tsx)
+shares tab history and editing callbacks between source and live views.
+Memory navigation captures the selection before opening Context and verifies
+the destination before focusing a returned source. Image insertion checks the
+view, document identity, text and selection across native operations. Multiple
+files dropped together advance the selection in input order. A completed
+copy whose target changed reports the asset path without inserting a link.
+
+`useAppZoom` owns one canvas, gesture scheduler and scroll controller per
+window. Native pinch and wheel input share an anchor and a pending frame.
+Reset and teardown cancel queued frames and timers. The editor pointer
+adapter preserves the original selection anchor when extending a selection.
+
 ## Desktop document lifetime
+
+The [session facade](apps/desktop/src/features/workspace/useDocumentSession.ts)
+composes separate owners for buffers, the workspace tree, navigation, disk
+changes, saving, closing and path mutations. Only the buffer owner rewrites
+tab identities. Save and Save As compare acknowledged text with the latest
+buffer before clearing the dirty flag. Close and delete share tab cleanup.
+Workspace identity and naming rules live in `workspace/documentIdentity.ts`.
 
 An open tab owns a `DocumentEditorHistory` through `useEditorTabs`. Source and
 live views restore its immutable CodeMirror history and selection only when
@@ -456,7 +485,7 @@ acceptance gates. A successful coordinated local save is not cloud synchronizati
   and distribution are not yet validated.
 - Complete-document PDF and HTML export are not implemented.
 - Native command integration and release packaging need broader automated coverage.
-- `App.tsx`, `TyporaLiveEditor.tsx`, and the Tauri `main.rs` still contain responsibilities that should move into focused feature services incrementally.
+- `TyporaLiveEditor.tsx` and the Tauri `main.rs` still contain responsibilities that should move into focused feature services incrementally.
 
 ### Future
 
@@ -558,7 +587,7 @@ native Memory Engine disk durability or macOS permission behavior.
 
 ### Next Migration Gates
 
-1. Add regression coverage around file open/save, tab close with unsaved changes, Cloud Sync, editor input, and global zoom before splitting `App.tsx` or `TyporaLiveEditor.tsx`.
+1. Preserve the document, sync, editor and zoom regression suites when moving additional behavior out of `TyporaLiveEditor.tsx`.
 2. Replace unstructured Tauri string errors with stable error codes and typed payloads behind feature adapters.
 3. Resolve the plaintext repository-token fallback with a migration that preserves existing Keychain users and never exposes a token to the WebView.
 4. Keep the existing restrictive Content Security Policy and continue hardening remote diagram SVG handling before enabling broader remote content.

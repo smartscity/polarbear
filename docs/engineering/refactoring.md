@@ -631,6 +631,17 @@ new format, data migration, ASR work, tag or release is included in this slice.
 
 No protocol, storage migration, formatting policy, table syntax or model engine
 changed. App still coordinates view/editor commands and image insertion. The
-session and zoom hooks remain substantial; further splitting should follow
-tested state ownership, not arbitrary file-size thresholds. Rename/move/delete
-concurrency and measured editor performance remain separate audit work.
+session and zoom hooks were split further in the following change.
+
+## Desktop composition after v0.10.23
+
+| Boundary | Design | Regression contract |
+| --- | --- | --- |
+| Document session | A facade composes window-local hooks. Buffer identities, filesystem projections and operation admission each have one owner. | [Transition tests](../../apps/desktop/src/features/workspace/documentTransitions.test.ts) cover in-flight edits, discard decisions and closing a tab after Save As. |
+| Canvas zoom | A gesture controller coordinates pointer, wheel and native input adapters with the canvas and inner scroll positions. | [Controlled-clock tests](../../apps/desktop/src/features/zoom/zoomGestures.test.ts) cover settle before frame delivery, snap interruption, reset and disposal. |
+| Application shell | Typed command handlers reuse the existing command IDs and availability policy. The shell composes actions with window and dialog lifetimes. | [Dispatch tests](../../apps/desktop/src/commands/dispatchAppCommand.test.ts) guard recovery, stale actions, text formatting and drag payloads. |
+| Editor integration | The source and live editors share image actions, with a separate callback for paste at captured offsets. | [Browser tests](../../apps/desktop/tests/browser/editor-document-lifetime.spec.ts) exercise late image copies, same-named tabs, selection, clipboard scope and editing under zoom. |
+
+The changes retain the native IPC, storage and settings formats. The tests
+exercise functional behavior. No latency or memory improvement is inferred
+from the size of the entry points.

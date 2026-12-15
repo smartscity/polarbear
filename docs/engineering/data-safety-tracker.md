@@ -41,6 +41,13 @@ use simulated native commands, loopback providers or isolated SQLite data.
 | CAP-06 | P1. Switching meetings could show one transcript and export another. An empty Chinese-only export could overwrite a chosen file. | [Panel tests](../../apps/desktop/tests/browser/caption.spec.ts) bind displayed text and available actions to the same session and page across polling failures. [Command tests](../../apps/desktop/src/features/caption/captionCommands.test.ts) cover empty TXT, Markdown and SRT output. Native validation runs before file selection. |
 | CAP-07 | P2. A worker stopping on its third attempt could leave a translation unavailable for manual retry until restart. | [Store tests](../../apps/desktop/src-tauri/src/live_caption/store.rs) require expired work to be retryable, preserve active leases and reject late completions. |
 
+## Desktop refactoring after v0.10.23
+
+| ID | Impact | Change and regression coverage |
+| --- | --- | --- |
+| EDIT-05 | P1. A late image copy for A could insert Markdown into B, or replace a newer selection in A. | [Image insertion](../../apps/desktop/src/app/useEditorImages.ts) checks the tab, editor, root, path, text and selection. [Browser tests](../../apps/desktop/tests/browser/editor-document-lifetime.spec.ts) inspect the saved content of same-named tabs and verify ordered multi-image drops. |
+| ZOOM-01 | P2. The fallback for a zoomed Shift-click could extend a backward selection from its lower offset instead of its anchor. | [Gesture tests](../../apps/desktop/src/features/zoom/zoomGestures.test.ts) distinguish the two offsets, verify frame cancellation, scroll restoration and listener disposal. Ordinary content-editable targets keep their native CodeMirror path. |
+
 ## Desktop update and caption follow-up
 
 Reviewed 2026-12-13 against the v0.10.21 release commit `aa635dc`. Both
